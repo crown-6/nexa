@@ -37,6 +37,23 @@ export default function SignUpPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [usernameTouched, setUsernameTouched] = useState(false)
+  
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null)
+
+  const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (file) {
+      if (file.size > 5 * 1024 * 1024) return alert('File must be smaller than 5MB')
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return alert('Only JPEG, PNG, or WEBP allowed')
+      const reader = new FileReader()
+      reader.onload = (e) => {
+        const result = e.target?.result as string
+        setAvatarPreview(result)
+        localStorage.setItem('nexa_pending_avatar', result)
+      }
+      reader.readAsDataURL(file)
+    }
+  }
 
   const usernameBad =
     usernameTouched && username.length > 0 && !USERNAME_RE.test(username)
@@ -48,6 +65,22 @@ export default function SignUpPage() {
       </h2>
 
       <form action={formAction} className="flex flex-col gap-4">
+        <div className="flex flex-col items-center justify-center mb-2">
+          <label className="cursor-pointer group relative">
+            <div className="w-20 h-20 rounded-full bg-gray-100 dark:bg-gray-800 border-2 border-dashed border-gray-300 dark:border-gray-700 flex items-center justify-center overflow-hidden">
+              {avatarPreview ? (
+                <img src={avatarPreview} alt="Avatar preview" className="w-full h-full object-cover" />
+              ) : (
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-gray-400"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              )}
+            </div>
+            <div className="absolute inset-0 bg-black/40 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-white"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            </div>
+            <input type="file" className="hidden" accept="image/jpeg,image/png,image/webp" onChange={handleAvatarChange} />
+          </label>
+          <span className="text-xs text-gray-500 mt-2 font-medium">Add a profile photo (optional)</span>
+        </div>
         <div className="flex gap-3">
           <div className="flex-1">
             <label htmlFor="firstName" className={labelClass}>First name</label>

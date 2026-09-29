@@ -1,44 +1,138 @@
+import { createClient } from '@/lib/supabase/server'
+import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { createClient } from '../../lib/supabase/server'
-import { signOut } from '../auth/actions'
+import Avatar from '@/app/components/Avatar'
 
-export default async function ChatPage() {
+export default async function ChatListPage() {
   const supabase = await createClient()
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
+  const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/sign-in')
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('display_name, username')
-    .eq('id', user.id)
-    .single()
+  const { data: overviews } = await supabase
+    .from('conversation_overview')
+    .select('*')
+    .eq('user_id', user.id)
+    
+  if (!overviews || overviews.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center p-8 flex-1 h-full">
+        <h2 className="text-xl font-medium mb-4">No conversations yet</h2>
+        <Link href="/chat/new" className="py-2 px-6 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] font-medium rounded hover:opacity-90 transition-opacity">
+          Start a new chat
+        </Link>
+      </div>
+    )
+  }
+
+  const conversationIds = overviews.map((o: any) => o.conversation_id)
+  
+  const { data: conversations } = await supabase
+    .from('conversations')
+    .select('id, last_message_at')
+    .in('id', conversationIds)
+
+  const { data: allMembers } = await supabase
+    .from('conversation_members')
+    .select('conversation_id, user_id')
+    .in('conversation_id', conversationIds)
+    .neq('user_id', user.id)
+
+  const otherUserIds = Array.from(new Set(allMembers?.map(m => m.user_id) || []))
+
+  let profilesMap = new Map()
+  if (otherUserIds.length > 0) {
+    const { data: profiles } = await supabase
+      .from('public_profiles')
+      .select('id, display_name, username, avatar_url')
+      .in('id', otherUserIds)
+
+    profiles?.forEach(p => profilesMap.set(p.id, p))
+  }
+
+  const lastMessagesPromises = conversationIds.map((id: string) => 
+    supabase
+      .from('messages')
+      .select('conversation_id, body, message_attachments(kind)')
+      .eq('conversation_id', id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .single()
+  )
+  const lastMessagesResults = await Promise.all(lastMessagesPromises)
+  const lastMessages = lastMessagesResults.map(r => r.data).filter(Boolean)
+
+  const conversationData = overviews
+    .map((o: any) => {
+      const conv = conversations?.find(c => c.id === o.conversation_id)
+      const members = allMembers?.filter(am => am.conversation_id === o.conversation_id) || []
+      const otherUser = members.length > 0 ? profilesMap.get(members[0].user_id) : null
+      const lastMsg = lastMessages.find((m: any) => m.conversation_id === o.conversation_id)
+      
+      let previewText = lastMsg?.body || ''
+      if (lastMsg?.message_attachments && lastMsg.message_attachments.length > 0) {
+        const kind = lastMsg.message_attachments[0].kind
+        previewText = kind === 'image' ? 'Photo' 
+                    : kind === 'video' ? 'Video'
+                    : kind === 'audio' ? 'Audio'
+                    : 'Document'
+      }
+
+      return {
+        id: o.conversation_id,
+        unreadCount: o.unread_count || 0,
+        lastMessageAt: conv?.last_message_at || o.last_message_at,
+        previewText,
+        otherUser
+      }
+    })
+    .sort((a, b) => {
+      const dateA = new Date(a.lastMessageAt || 0).getTime()
+      const dateB = new Date(b.lastMessageAt || 0).getTime()
+      return dateB - dateA
+    })
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[#F6F7F5] px-4 dark:bg-[#0E1318]">
-      <div className="w-full max-w-sm rounded-xl border border-[#E2E5E0] bg-white p-6 text-center dark:border-[#232A32] dark:bg-[#141A20]">
-        <p className="text-xs font-semibold uppercase tracking-widest text-[#5A6270]">
-          Signed in as
-        </p>
-        <h1 className="mt-2 text-2xl font-bold text-[#0B0F14] dark:text-[#F6F7F5]">
-          {profile?.display_name ?? 'Unknown'}
-        </h1>
-        <p className="mt-1 text-[#0B8A68] dark:text-[#22C79A]">
-          @{profile?.username ?? 'unknown'}
-        </p>
-
-        <form action={signOut} className="mt-6">
-          <button
-            type="submit"
-            className="w-full rounded-md border border-[#D8DCD6] px-4 py-2.5 font-medium text-[#0B0F14] transition hover:bg-[#F0F1EE] dark:border-[#2A323B] dark:text-[#F6F7F5] dark:hover:bg-[#1A2128]"
-          >
-            Sign out
-          </button>
-        </form>
+    <div className="flex-1 flex flex-col p-4 w-full max-w-3xl mx-auto overflow-y-auto">
+      <div className="flex justify-between items-center mb-6 mt-2">
+        <h1 className="text-2xl font-bold font-[Sora]">Messages</h1>
+        <Link href="/chat/new" className="py-1.5 px-4 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] text-sm font-medium rounded hover:opacity-90 transition-opacity">
+          New chat
+        </Link>
       </div>
-    </main>
+      <div className="flex flex-col space-y-2 pb-8">
+        {conversationData.map(c => {
+          const hasUnread = c.unreadCount > 0
+          return (
+            <Link key={c.id} href={`/chat/${c.id}`} className={`flex items-center p-4 bg-white dark:bg-[#0B0F14] rounded-lg shadow-sm border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-[#0E1318] transition-colors ${hasUnread ? 'font-bold' : ''}`}>
+              <Avatar url={c.otherUser?.avatar_url} name={c.otherUser?.display_name} className="w-12 h-12 mr-4 text-lg" />
+              <div className="flex-1 min-w-0 flex items-center justify-between">
+                <div className="flex-1 min-w-0 pr-4">
+                  <div className="flex items-baseline mb-1">
+                    <h3 className={`text-base truncate ${hasUnread ? 'font-bold' : 'font-semibold'}`}>
+                      {c.otherUser?.display_name || 'Unknown User'}
+                    </h3>
+                  </div>
+                  <p className={`text-sm truncate ${hasUnread ? 'text-gray-800 dark:text-gray-200 font-semibold' : 'text-gray-500 font-normal'}`}>
+                    {c.previewText ? c.previewText : `@${c.otherUser?.username || 'unknown'}`}
+                  </p>
+                </div>
+                <div className="flex flex-col items-end flex-shrink-0 space-y-1">
+                  {c.lastMessageAt && (
+                    <span className={`text-xs ${hasUnread ? 'text-[#0B8A68] dark:text-[#22C79A] font-bold' : 'text-gray-500'}`}>
+                      {new Date(c.lastMessageAt).toLocaleDateString()}
+                    </span>
+                  )}
+                  {hasUnread && (
+                    <span className="px-2 py-0.5 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] text-xs font-bold rounded-full">
+                      {c.unreadCount}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </Link>
+          )
+        })}
+      </div>
+    </div>
   )
 }

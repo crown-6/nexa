@@ -1,0 +1,400 @@
+'use client'
+
+import { useState, useEffect, useRef } from 'react'
+import { createClient } from '@/lib/supabase/client'
+import { sendMessage, markRead, markDelivered, sendAttachment } from '@/app/chat/actions'
+
+interface Attachment {
+  id: string
+  message_id: string
+  conversation_id: string
+  kind: 'image' | 'video' | 'audio' | 'document'
+  storage_path: string
+  original_name: string
+  mime_type: string
+  size_bytes: number
+  width?: number
+  height?: number
+  duration_seconds?: number
+  created_at: string
+}
+
+interface Message {
+  id: string
+  conversation_id: string
+  sender_id: string
+  body: string
+  created_at: string
+  message_attachments?: Attachment[]
+}
+
+interface PendingAttachment {
+  id: string
+  file: File
+  kind: 'image' | 'video' | 'audio' | 'document'
+  progress: number
+  error?: string
+}
+
+function SingleCheck({ className }: { className?: string }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  )
+}
+
+function DoubleCheck({ className }: { className?: string }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M18 6 7 17l-5-5"/>
+      <path d="m22 10-7.5 7.5L13 16"/>
+    </svg>
+  )
+}
+
+function AttachmentRenderer({ attachment, supabase }: { attachment: Attachment, supabase: ReturnType<typeof createClient> }) {
+  const [url, setUrl] = useState<string | null>(null)
+  
+  useEffect(() => {
+    supabase.storage.from('attachments').createSignedUrl(attachment.storage_path, 3600).then(({ data }) => {
+      if (data?.signedUrl) setUrl(data.signedUrl)
+    })
+  }, [attachment, supabase])
+  
+  if (!url) return <div className="w-48 h-24 bg-black/5 dark:bg-white/5 animate-pulse rounded flex items-center justify-center text-sm">Loading...</div>
+
+  if (attachment.kind === 'image') {
+    return (
+      <a href={url} target="_blank" rel="noreferrer" className="block">
+        <img src={url} alt={attachment.original_name} className="max-w-[280px] rounded object-contain bg-black/5 dark:bg-white/5" />
+      </a>
+    )
+  }
+  if (attachment.kind === 'video') {
+    return (
+      <video src={url} controls className="max-w-[280px] rounded bg-black/10 dark:bg-white/10" />
+    )
+  }
+  if (attachment.kind === 'audio') {
+    return (
+      <audio src={url} controls className="max-w-full" />
+    )
+  }
+  
+  // document
+  return (
+    <a href={url} download={attachment.original_name} target="_blank" rel="noreferrer" className="flex items-center space-x-3 p-3 bg-white/50 dark:bg-black/20 rounded border border-black/5 dark:border-white/5 hover:bg-white/70 dark:hover:bg-black/30 transition-colors">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0 opacity-70"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+      <div className="flex flex-col min-w-0">
+        <span className="text-sm font-medium truncate">{attachment.original_name}</span>
+        <span className="text-xs opacity-70">{(attachment.size_bytes / 1024).toFixed(1)} KB</span>
+      </div>
+    </a>
+  )
+}
+
+export default function Thread({
+  conversationId,
+  initialMessages,
+  currentUserId,
+  initialOtherDeliveredAt,
+  initialOtherReadAt,
+}: {
+  conversationId: string
+  initialMessages: Message[]
+  currentUserId: string
+  initialOtherDeliveredAt: string | null
+  initialOtherReadAt: string | null
+}) {
+  const [messages, setMessages] = useState<Message[]>(initialMessages)
+  const [body, setBody] = useState('')
+  const [pendingUploads, setPendingUploads] = useState<PendingAttachment[]>([])
+  const [showAttachMenu, setShowAttachMenu] = useState(false)
+  const bottomRef = useRef<HTMLDivElement>(null)
+  
+  const [otherDeliveredAt, setOtherDeliveredAt] = useState<string | null>(initialOtherDeliveredAt)
+  const [otherReadAt, setOtherReadAt] = useState<string | null>(initialOtherReadAt)
+
+  const supabaseRef = useRef(createClient())
+  const supabase = supabaseRef.current
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages, pendingUploads])
+
+  useEffect(() => {
+    if (document.hasFocus()) {
+      markRead(conversationId)
+    } else {
+      markDelivered(conversationId)
+    }
+
+    const onFocus = () => markRead(conversationId)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [conversationId])
+
+  useEffect(() => {
+    const msgChannel = supabase
+      .channel(`messages:${conversationId}`)
+      .on('postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `conversation_id=eq.${conversationId}`
+        },
+        (payload) => {
+          setMessages(prev => [...prev, payload.new as Message])
+          if (payload.new.sender_id !== currentUserId) {
+            if (document.hasFocus()) {
+              markRead(conversationId)
+            } else {
+              markDelivered(conversationId)
+            }
+          }
+        })
+      .subscribe((status) => console.log(`messages:${conversationId} channel:`, status))
+
+    const receiptsChannel = supabase
+      .channel(`receipts:${conversationId}`)
+      .on('postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'conversation_members',
+          filter: `conversation_id=eq.${conversationId}`
+        },
+        (payload) => {
+          if (payload.new.user_id !== currentUserId) {
+            setOtherDeliveredAt(payload.new.last_delivered_at)
+            setOtherReadAt(payload.new.last_read_at)
+          }
+        })
+      .subscribe((status) => console.log(`receipts:${conversationId} channel:`, status))
+      
+    const attachChannel = supabase
+      .channel(`attachments:${conversationId}`)
+      .on('postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'message_attachments',
+        },
+        (payload) => {
+          setMessages(prev => prev.map(msg => 
+            msg.id === payload.new.message_id 
+              ? { ...msg, message_attachments: [...(msg.message_attachments || []), payload.new as Attachment] }
+              : msg
+          ))
+        })
+      .subscribe((status) => console.log(`attachments:${conversationId} channel:`, status))
+
+    return () => {
+      supabase.removeChannel(msgChannel)
+      supabase.removeChannel(receiptsChannel)
+      supabase.removeChannel(attachChannel)
+    }
+  }, [conversationId, currentUserId, supabase])
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!body.trim()) return
+    const text = body
+    setBody('')
+    
+    if (Notification.permission === 'default') {
+      Notification.requestPermission()
+    }
+    
+    await sendMessage(conversationId, text)
+  }
+
+  const handleFileUpload = async (file: File, kind: 'image' | 'video' | 'audio' | 'document') => {
+    setShowAttachMenu(false)
+    
+    if (file.size > 25 * 1024 * 1024) {
+      alert('File must be smaller than 25MB')
+      return
+    }
+
+    const uploadId = crypto.randomUUID()
+    const path = `${conversationId}/${uploadId}-${file.name}`
+    
+    setPendingUploads(prev => [...prev, { id: uploadId, file, kind, progress: 0 }])
+
+    let simulatedProgress = 0
+    const interval = setInterval(() => {
+      simulatedProgress += 10
+      if (simulatedProgress <= 90) {
+        setPendingUploads(prev => prev.map(p => p.id === uploadId ? { ...p, progress: simulatedProgress } : p))
+      }
+    }, 100)
+
+    const { error } = await supabase.storage.from('attachments').upload(path, file)
+    clearInterval(interval)
+
+    if (error) {
+      setPendingUploads(prev => prev.map(p => p.id === uploadId ? { ...p, error: error.message } : p))
+      return
+    }
+    
+    setPendingUploads(prev => prev.map(p => p.id === uploadId ? { ...p, progress: 100 } : p))
+
+    try {
+      await sendAttachment(conversationId, kind, {
+        storage_path: path,
+        original_name: file.name,
+        size_bytes: file.size,
+        mime_type: file.type
+      })
+      setPendingUploads(prev => prev.filter(p => p.id !== uploadId))
+    } catch (err: any) {
+      setPendingUploads(prev => prev.map(p => p.id === uploadId ? { ...p, error: err.message } : p))
+    }
+  }
+
+  const handleMediaSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const kind = file.type.startsWith('video/') ? 'video' : 'image'
+    handleFileUpload(file, kind)
+    e.target.value = ''
+  }
+  
+  const handleAudioSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (file) handleFileUpload(file, 'audio')
+    e.target.value = ''
+  }
+
+  const handleDocSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (file) handleFileUpload(file, 'document')
+    e.target.value = ''
+  }
+
+  return (
+    <div className="flex flex-col flex-1 overflow-hidden bg-[#F6F7F5] dark:bg-[#0E1318]">
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {messages.map((msg) => {
+          const isOwn = msg.sender_id === currentUserId
+          
+          let ticks = null
+          if (isOwn) {
+            const msgTime = new Date(msg.created_at).getTime()
+            const readTime = otherReadAt ? new Date(otherReadAt).getTime() : 0
+            const deliveredTime = otherDeliveredAt ? new Date(otherDeliveredAt).getTime() : 0
+
+            if (readTime >= msgTime) {
+              ticks = <DoubleCheck className="text-[#4FC3F7]" />
+            } else if (deliveredTime >= msgTime) {
+              ticks = <DoubleCheck className="text-gray-400 dark:text-gray-300" />
+            } else {
+              ticks = <SingleCheck className="text-gray-400 dark:text-gray-300" />
+            }
+          }
+
+          const hasAttachments = msg.message_attachments && msg.message_attachments.length > 0
+
+          return (
+            <div key={msg.id} className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
+              <div
+                className={`max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl ${
+                  isOwn
+                    ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
+                    : 'bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 text-[#0B0F14] dark:text-[#F6F7F5]'
+                }`}
+              >
+                {hasAttachments && (
+                  <div className={`flex flex-col space-y-2 ${msg.body ? 'mb-2' : ''}`}>
+                    {msg.message_attachments!.map(att => (
+                      <AttachmentRenderer key={att.id} attachment={att} supabase={supabase} />
+                    ))}
+                  </div>
+                )}
+                {msg.body && <p className="break-words whitespace-pre-wrap text-[15px] leading-relaxed">{msg.body}</p>}
+              </div>
+              <div className="flex items-center mt-1 mx-1 space-x-1">
+                <span className="text-xs text-gray-500">
+                  {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>
+                {isOwn && ticks && <span className="ml-1">{ticks}</span>}
+              </div>
+            </div>
+          )
+        })}
+        
+        {pendingUploads.map(upload => (
+           <div key={upload.id} className="flex flex-col items-end">
+              <div className="max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] opacity-70">
+                <div className="flex items-center space-x-2 text-sm">
+                  <span className="truncate max-w-[200px]">Uploading {upload.file.name}...</span>
+                  {upload.error ? (
+                    <span className="text-red-300 font-bold whitespace-nowrap">Failed</span>
+                  ) : (
+                    <span className="whitespace-nowrap">{upload.progress}%</span>
+                  )}
+                </div>
+              </div>
+           </div>
+        ))}
+        <div ref={bottomRef} />
+      </div>
+
+      <div className="p-4 bg-white dark:bg-[#0B0F14] border-t border-gray-200 dark:border-gray-800 flex-shrink-0">
+        <form onSubmit={handleSubmit} className="flex items-center space-x-2 max-w-4xl mx-auto">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowAttachMenu(!showAttachMenu)}
+              className="p-3 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 focus:outline-none"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            {showAttachMenu && (
+              <>
+                <div className="fixed inset-0 z-0" onClick={() => setShowAttachMenu(false)} />
+                <div className="absolute bottom-14 left-0 mb-2 w-48 bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 shadow-lg rounded-xl py-1 flex flex-col z-10 overflow-hidden">
+                  <label className="flex items-center px-4 py-3 hover:bg-gray-50 dark:hover:bg-[#0E1318] cursor-pointer border-b border-gray-100 dark:border-gray-800/50">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="mr-3 text-[#0B8A68] dark:text-[#22C79A]"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                    <span className="text-sm font-medium">Photos & Videos</span>
+                    <input type="file" className="hidden" accept="image/*,video/*" onChange={handleMediaSelect} />
+                  </label>
+                  <label className="flex items-center px-4 py-3 hover:bg-gray-50 dark:hover:bg-[#0E1318] cursor-pointer border-b border-gray-100 dark:border-gray-800/50">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="mr-3 text-[#0B8A68] dark:text-[#22C79A]"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    <span className="text-sm font-medium">Audio</span>
+                    <input type="file" className="hidden" accept="audio/*" onChange={handleAudioSelect} />
+                  </label>
+                  <label className="flex items-center px-4 py-3 hover:bg-gray-50 dark:hover:bg-[#0E1318] cursor-pointer">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="mr-3 text-[#0B8A68] dark:text-[#22C79A]"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                    <span className="text-sm font-medium">Document</span>
+                    <input type="file" className="hidden" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip" onChange={handleDocSelect} />
+                  </label>
+                </div>
+              </>
+            )}
+          </div>
+          <input
+            type="text"
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="Type a message..."
+            className="flex-1 p-3 border border-gray-300 dark:border-gray-700 rounded-full bg-[#F6F7F5] dark:bg-[#0E1318] focus:outline-none focus:border-[#0B8A68] dark:focus:border-[#22C79A]"
+          />
+          <button
+            type="submit"
+            disabled={!body.trim()}
+            className="p-3 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] rounded-full disabled:opacity-50 hover:opacity-90 transition-opacity flex-shrink-0"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </form>
+      </div>
+    </div>
+  )
+}

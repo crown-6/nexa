@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useActionState } from 'react'
+import { useActionState, useState } from 'react'
 import { useFormStatus } from 'react-dom'
 import { signIn } from '../../auth/actions'
 
@@ -25,6 +25,8 @@ function SubmitButton() {
 
 export default function SignInPage() {
   const [state, formAction] = useActionState(signIn, null)
+  const [identifier, setIdentifier] = useState('')
+  const [password, setPassword] = useState('')
 
   return (
     <div className="rounded-xl border border-[#E2E5E0] bg-white p-6 dark:border-[#232A32] dark:bg-[#141A20]">
@@ -34,17 +36,39 @@ export default function SignInPage() {
 
       <form action={formAction} className="flex flex-col gap-4">
         <div>
-          <label htmlFor="email" className={labelClass}>Email</label>
-          <input id="email" name="email" type="email" required autoComplete="email" className={inputClass} />
+          <label htmlFor="identifier" className={labelClass}>
+            Email or username
+          </label>
+          <input
+            id="identifier"
+            name="identifier"
+            type="text"
+            required
+            autoComplete="username"
+            value={identifier}
+            onChange={(e) => setIdentifier(e.target.value)}
+            className={inputClass}
+          />
         </div>
 
         <div>
           <label htmlFor="password" className={labelClass}>Password</label>
-          <input id="password" name="password" type="password" required autoComplete="current-password" className={inputClass} />
+          <input
+            id="password"
+            name="password"
+            type="password"
+            required
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={inputClass}
+          />
         </div>
 
         {state?.error && (
-          <p className="text-sm text-red-600 dark:text-red-400">{state.error}</p>
+          <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950/40 dark:text-red-300">
+            {state.error}
+          </p>
         )}
 
         <SubmitButton />

@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { createClient } from '../../lib/supabase/server'
+import { createAdminClient } from '../../lib/supabase/admin'
 
 export async function signUp(
   _prev: { error: string } | null,
@@ -41,7 +42,7 @@ export async function signUp(
     if (m.includes('already registered')) {
       return { error: 'An account with that email already exists.' }
     }
-    return { error: 'Could not create your account. Please try again.' }
+      return { error: 'Could not create your account. Please try again.' }
   }
 
   revalidatePath('/', 'layout')
@@ -52,13 +53,47 @@ export async function signIn(
   _prev: { error: string } | null,
   formData: FormData
 ) {
-  const email = String(formData.get('email') ?? '').trim()
+  const identifier = String(formData.get('identifier') ?? '').trim()
   const password = String(formData.get('password') ?? '')
+
+  if (!identifier) return { error: 'Enter your email or username.' }
+  if (!password) return { error: 'Enter your password.' }
+
+  let email = identifier
+
+  // No @ means they typed a username, so find the matching email.
+  if (!identifier.includes('@')) {
+    const admin = createAdminClient()
+
+    const { data: profile } = await admin
+      .from('profiles')
+      .select('id')
+      .eq('username', identifier.toLowerCase())
+      .maybeSingle()
+
+    if (!profile) return { error: 'Wrong username or password.' }
+
+    const { data: userData } = await admin.auth.admin.getUserById(profile.id)
+    if (!userData?.user?.email) {
+      return { error: 'Wrong username or password.' }
+    }
+
+    email = userData.user.email
+  }
 
   const supabase = await createClient()
   const { error } = await supabase.auth.signInWithPassword({ email, password })
 
-  if (error) return { error: 'Wrong email or password.' }
+  if (error) {
+    const m = error.message.toLowerCase()
+    if (m.includes('not confirmed')) {
+      return {
+        error:
+          'This account has not been confirmed yet. Check your inbox for the confirmation link.',
+      }
+    }
+    return { error: 'Wrong email, username or password.' }
+  }
 
   revalidatePath('/', 'layout')
   redirect('/chat')

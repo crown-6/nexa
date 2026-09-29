@@ -1,0 +1,67 @@
+import { createClient } from '@/lib/supabase/server'
+import { redirect } from 'next/navigation'
+import Link from 'next/link'
+import Thread from './thread'
+import Avatar from '@/app/components/Avatar'
+
+export default async function ConversationPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) redirect('/sign-in')
+
+  const { data: members } = await supabase
+    .from('conversation_members')
+    .select('user_id, last_delivered_at, last_read_at')
+    .eq('conversation_id', id)
+
+  if (!members || !members.some(m => m.user_id === user.id)) {
+    redirect('/chat')
+  }
+
+  const otherMember = members.find(m => m.user_id !== user.id)
+  let otherUser = null
+  if (otherMember?.user_id) {
+    const { data: profile } = await supabase
+      .from('public_profiles')
+      .select('id, display_name, username, avatar_url')
+      .eq('id', otherMember.user_id)
+      .single()
+    otherUser = profile
+  }
+
+  const { data: rawMessages } = await supabase
+    .from('messages')
+    .select('*, message_attachments(*)')
+    .eq('conversation_id', id)
+    .is('deleted_at', null)
+    .order('created_at', { ascending: false })
+    .limit(50)
+
+  const messages = (rawMessages || []).reverse()
+
+  return (
+    <div className="flex flex-col h-full absolute inset-0 bg-white dark:bg-[#0B0F14]">
+      <header className="flex items-center p-4 border-b border-gray-200 dark:border-gray-800 flex-shrink-0">
+        <Link href="/chat" className="mr-4 text-gray-500 hover:text-gray-900 dark:hover:text-gray-100 transition-colors">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </Link>
+        <div className="flex items-center">
+          <Avatar url={otherUser?.avatar_url} name={otherUser?.display_name} className="w-10 h-10 mr-3 text-sm" />
+          <div className="flex flex-col">
+            <span className="font-semibold">{otherUser?.display_name || 'Unknown'}</span>
+            <span className="text-xs text-gray-500">@{otherUser?.username || 'unknown'}</span>
+          </div>
+        </div>
+      </header>
+      <Thread
+        conversationId={id}
+        initialMessages={messages}
+        currentUserId={user.id}
+        initialOtherDeliveredAt={otherMember?.last_delivered_at || null}
+        initialOtherReadAt={otherMember?.last_read_at || null}
+      />
+    </div>
+  )
+}

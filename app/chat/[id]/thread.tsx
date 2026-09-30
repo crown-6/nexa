@@ -173,8 +173,55 @@ export default function Thread({
   }, [messages, pendingUploads, now])
 
   useEffect(() => {
+    return () => {
+      if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current)
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    isAutoScrolling.current = true
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const timer = setTimeout(() => {
+      isAutoScrolling.current = false
+    }, 1000)
+    return () => clearTimeout(timer)
   }, [messages, pendingUploads])
+
+  const handleScroll = () => {
+    if (isAutoScrolling.current) return
+
+    setIsScrolling(true)
+    if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current)
+    scrollTimeoutRef.current = setTimeout(() => {
+      setIsScrolling(false)
+    }, 1500)
+
+    if (scrollRafRef.current === null) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        if (listRef.current) {
+          const elements = listRef.current.querySelectorAll('[data-date]')
+          const containerTop = listRef.current.getBoundingClientRect().top
+          let topDate = null
+          for (let i = 0; i < elements.length; i++) {
+            const rect = elements[i].getBoundingClientRect()
+            if (rect.bottom > containerTop + 10) {
+              topDate = elements[i].getAttribute('data-date')
+              break
+            }
+          }
+          if (topDate) {
+            setFloatingDate(prev => prev !== topDate ? topDate : prev)
+          }
+        }
+        scrollRafRef.current = null
+      })
+    }
+  }
+
+  const handleUserInteraction = () => {
+    isAutoScrolling.current = false
+  }
 
   useEffect(() => {
     if (document.hasFocus()) {
@@ -329,12 +376,27 @@ export default function Thread({
   }
 
   return (
-    <div className="flex flex-col flex-1 overflow-hidden bg-[#F6F7F5] dark:bg-[#0E1318]">
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+    <div className="flex flex-col flex-1 overflow-hidden bg-[#F6F7F5] dark:bg-[#0E1318] relative">
+      <div 
+        className={`absolute top-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none transition-opacity duration-300 ${
+          isScrolling && floatingDate ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+        <span className="bg-gray-200/90 dark:bg-white/10 backdrop-blur shadow-md text-gray-600 dark:text-gray-300 text-xs font-semibold px-4 py-1.5 rounded-full border border-gray-100/50 dark:border-gray-800/50">
+          {floatingDate}
+        </span>
+      </div>
+      <div 
+        className="flex-1 overflow-y-auto p-4 space-y-4"
+        ref={listRef}
+        onScroll={handleScroll}
+        onTouchStart={handleUserInteraction}
+        onWheel={handleUserInteraction}
+      >
         {renderItems.map((item) => {
           if ('type' in item && item.type === 'separator') {
             return (
-              <div key={item.id} className="flex justify-center my-4">
+              <div key={item.id} data-date={item.label} className="flex justify-center my-4">
                 <span className="bg-black/5 dark:bg-white/5 text-gray-500 dark:text-gray-400 text-xs font-medium px-3 py-1 rounded-full">
                   {item.label}
                 </span>
@@ -363,7 +425,7 @@ export default function Thread({
           const hasAttachments = msg.message_attachments && msg.message_attachments.length > 0
 
           return (
-            <div key={msg.id} className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
+            <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
               <div
                 className={`max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl ${
                   isOwn
@@ -391,7 +453,7 @@ export default function Thread({
         })}
         
         {pendingUploads.map(upload => (
-           <div key={upload.id} className="flex flex-col items-end">
+           <div key={upload.id} data-date="Today" className="flex flex-col items-end">
               <div className="max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] opacity-70">
                 <div className="flex items-center space-x-2 text-sm">
                   <span className="truncate max-w-[200px]">Uploading {upload.file.name}...</span>

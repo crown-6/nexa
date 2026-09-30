@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { sendMessage, markRead, markDelivered, sendAttachment } from '@/app/chat/actions'
 
@@ -57,7 +57,7 @@ function AttachmentRenderer({ attachment, supabase }: { attachment: Attachment, 
   const [url, setUrl] = useState<string | null>(null)
   
   useEffect(() => {
-    supabase.storage.from('attachments').createSignedUrl(attachment.storage_path, 3600).then(({ data }: any) => {
+    supabase.storage.from('attachments').createSignedUrl(attachment.storage_path, 3600).then(({ data }) => {
       if (data?.signedUrl) setUrl(data.signedUrl)
     })
   }, [attachment, supabase])
@@ -94,6 +94,21 @@ function AttachmentRenderer({ attachment, supabase }: { attachment: Attachment, 
   )
 }
 
+function getDateLabel(date: Date, now: Date): string {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  const n = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+
+  const diffMs = n.getTime() - d.getTime()
+  const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24))
+
+  if (diffDays <= 0) return 'Today'
+  if (diffDays === 1) return 'Yesterday'
+  if (diffDays > 1 && diffDays < 7) {
+    return new Intl.DateTimeFormat('default', { weekday: 'long' }).format(d)
+  }
+  return new Intl.DateTimeFormat('default', { day: 'numeric', month: 'long', year: 'numeric' }).format(d)
+}
+
 export default function Thread({
   conversationId,
   initialMessages,
@@ -115,9 +130,47 @@ export default function Thread({
   
   const [otherDeliveredAt, setOtherDeliveredAt] = useState<string | null>(initialOtherDeliveredAt)
   const [otherReadAt, setOtherReadAt] = useState<string | null>(initialOtherReadAt)
+  
+  const [now, setNow] = useState(new Date())
+
+  const [floatingDate, setFloatingDate] = useState<string | null>(null)
+  const [isScrolling, setIsScrolling] = useState(false)
+  const isAutoScrolling = useRef(false)
+  const scrollTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  const scrollRafRef = useRef<number | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
 
   const supabaseRef = useRef(createClient())
   const supabase = supabaseRef.current
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const renderItems = useMemo(() => {
+    const items: (Message | { type: 'separator', label: string, id: string })[] = []
+    let lastLabel = ''
+
+    messages.forEach(msg => {
+      const label = getDateLabel(new Date(msg.created_at), now)
+      if (label !== lastLabel) {
+        items.push({ type: 'separator', label, id: `sep-${msg.id}` })
+        lastLabel = label
+      }
+      items.push({ ...msg, dateLabel: label } as any)
+    })
+
+    if (pendingUploads.length > 0) {
+      const label = 'Today'
+      if (label !== lastLabel) {
+        items.push({ type: 'separator', label, id: `sep-pending` })
+        lastLabel = label
+      }
+    }
+
+    return items
+  }, [messages, pendingUploads, now])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -145,7 +198,7 @@ export default function Thread({
           table: 'messages',
           filter: `conversation_id=eq.${conversationId}`
         },
-        (payload: any) => {
+        (payload) => {
           setMessages(prev => [...prev, payload.new as Message])
           if (payload.new.sender_id !== currentUserId) {
             if (document.hasFocus()) {
@@ -155,7 +208,7 @@ export default function Thread({
             }
           }
         })
-      .subscribe((status: any) => console.log(`messages:${conversationId} channel:`, status))
+      .subscribe((status) => console.log(`messages:${conversationId} channel:`, status))
 
     const receiptsChannel = supabase
       .channel(`receipts:${conversationId}`)
@@ -166,13 +219,13 @@ export default function Thread({
           table: 'conversation_members',
           filter: `conversation_id=eq.${conversationId}`
         },
-        (payload: any) => {
+        (payload) => {
           if (payload.new.user_id !== currentUserId) {
             setOtherDeliveredAt(payload.new.last_delivered_at)
             setOtherReadAt(payload.new.last_read_at)
           }
         })
-      .subscribe((status: any) => console.log(`receipts:${conversationId} channel:`, status))
+      .subscribe((status) => console.log(`receipts:${conversationId} channel:`, status))
       
     const attachChannel = supabase
       .channel(`attachments:${conversationId}`)
@@ -182,14 +235,14 @@ export default function Thread({
           schema: 'public',
           table: 'message_attachments',
         },
-        (payload: any) => {
+        (payload) => {
           setMessages(prev => prev.map(msg => 
             msg.id === payload.new.message_id 
               ? { ...msg, message_attachments: [...(msg.message_attachments || []), payload.new as Attachment] }
               : msg
           ))
         })
-      .subscribe((status: any) => console.log(`attachments:${conversationId} channel:`, status))
+      .subscribe((status) => console.log(`attachments:${conversationId} channel:`, status))
 
     return () => {
       supabase.removeChannel(msgChannel)
@@ -278,7 +331,18 @@ export default function Thread({
   return (
     <div className="flex flex-col flex-1 overflow-hidden bg-[#F6F7F5] dark:bg-[#0E1318]">
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {messages.map((msg) => {
+        {renderItems.map((item) => {
+          if ('type' in item && item.type === 'separator') {
+            return (
+              <div key={item.id} className="flex justify-center my-4">
+                <span className="bg-black/5 dark:bg-white/5 text-gray-500 dark:text-gray-400 text-xs font-medium px-3 py-1 rounded-full">
+                  {item.label}
+                </span>
+              </div>
+            )
+          }
+
+          const msg = item as Message
           const isOwn = msg.sender_id === currentUserId
           
           let ticks = null

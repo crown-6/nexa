@@ -57,7 +57,7 @@ function AttachmentRenderer({ attachment, supabase }: { attachment: Attachment, 
   const [url, setUrl] = useState<string | null>(null)
   
   useEffect(() => {
-    supabase.storage.from('attachments').createSignedUrl(attachment.storage_path, 3600).then(({ data }) => {
+    supabase.storage.from('attachments').createSignedUrl(attachment.storage_path, 3600).then(({ data }: any) => {
       if (data?.signedUrl) setUrl(data.signedUrl)
     })
   }, [attachment, supabase])
@@ -145,7 +145,7 @@ export default function Thread({
           table: 'messages',
           filter: `conversation_id=eq.${conversationId}`
         },
-        (payload) => {
+        (payload: any) => {
           setMessages(prev => [...prev, payload.new as Message])
           if (payload.new.sender_id !== currentUserId) {
             if (document.hasFocus()) {
@@ -155,7 +155,7 @@ export default function Thread({
             }
           }
         })
-      .subscribe((status) => console.log(`messages:${conversationId} channel:`, status))
+      .subscribe((status: any) => console.log(`messages:${conversationId} channel:`, status))
 
     const receiptsChannel = supabase
       .channel(`receipts:${conversationId}`)
@@ -166,13 +166,13 @@ export default function Thread({
           table: 'conversation_members',
           filter: `conversation_id=eq.${conversationId}`
         },
-        (payload) => {
+        (payload: any) => {
           if (payload.new.user_id !== currentUserId) {
             setOtherDeliveredAt(payload.new.last_delivered_at)
             setOtherReadAt(payload.new.last_read_at)
           }
         })
-      .subscribe((status) => console.log(`receipts:${conversationId} channel:`, status))
+      .subscribe((status: any) => console.log(`receipts:${conversationId} channel:`, status))
       
     const attachChannel = supabase
       .channel(`attachments:${conversationId}`)
@@ -182,14 +182,14 @@ export default function Thread({
           schema: 'public',
           table: 'message_attachments',
         },
-        (payload) => {
+        (payload: any) => {
           setMessages(prev => prev.map(msg => 
             msg.id === payload.new.message_id 
               ? { ...msg, message_attachments: [...(msg.message_attachments || []), payload.new as Attachment] }
               : msg
           ))
         })
-      .subscribe((status) => console.log(`attachments:${conversationId} channel:`, status))
+      .subscribe((status: any) => console.log(`attachments:${conversationId} channel:`, status))
 
     return () => {
       supabase.removeChannel(msgChannel)

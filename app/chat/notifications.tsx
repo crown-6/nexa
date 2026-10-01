@@ -67,7 +67,7 @@ export default function Notifications({ currentUserId }: { currentUserId: string
                 .single()
               
               const name = profile?.display_name || 'Someone'
-              new Notification(name, { body: msg.body })
+              new Notification(name, { body: msg.body || 'Sent an attachment' })
             }
           }
         })

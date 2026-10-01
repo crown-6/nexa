@@ -58,7 +58,7 @@ function hasTransparency(source: HTMLCanvasElement) {
 
 // Draws the image rotated, then cuts the crop out of the rotated result.
 // react-easy-crop reports crop pixels relative to the rotated image.
-async function renderCrop(file: File, src: string, crop: Area, rotation: number) {
+async function renderCrop(file: File, src: string, crop: Area, rotation: number, maxDimension?: number) {
   const image = await loadImage(src)
   const box = rotatedSize(image.naturalWidth, image.naturalHeight, rotation)
 
@@ -71,8 +71,10 @@ async function renderCrop(file: File, src: string, crop: Area, rotation: number)
   rctx.drawImage(image, -image.naturalWidth / 2, -image.naturalHeight / 2)
 
   const out = document.createElement('canvas')
-  out.width = Math.round(crop.width)
-  out.height = Math.round(crop.height)
+  // Optionally scale down, e.g. avatars, which never need full resolution.
+  const scale = maxDimension ? Math.min(1, maxDimension / Math.max(crop.width, crop.height)) : 1
+  out.width = Math.round(crop.width * scale)
+  out.height = Math.round(crop.height * scale)
   const octx = out.getContext('2d')!
   octx.drawImage(rotated, crop.x, crop.y, crop.width, crop.height, 0, 0, out.width, out.height)
 
@@ -115,16 +117,22 @@ function FileIcon({ className }: { className?: string }) {
   )
 }
 
+export const AVATAR_MAX_PX = 1024
+
 export default function AttachmentPreview({
   file,
   kind,
   onCancel,
   onSend,
+  avatar = false,
 }: {
   file: File
   kind: AttachmentKind
   onCancel: () => void
   onSend: (prepared: PreparedAttachment) => void
+  // Profile photo mode: a fixed square with a round overlay, no caption,
+  // and output scaled down to AVATAR_MAX_PX.
+  avatar?: boolean
 }) {
   const src = useMemo(() => URL.createObjectURL(file), [file])
   useEffect(() => () => URL.revokeObjectURL(src), [src])
@@ -179,7 +187,7 @@ export default function AttachmentPreview({
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const aspect = square
+  const aspect = square || avatar
     ? 1
     : mediaSize
       ? rotation % 180 === 0
@@ -197,7 +205,7 @@ export default function AttachmentPreview({
     try {
       let prepared: PreparedAttachment
       if (kind === 'image') {
-        const result = await renderCrop(file, src, cropPixels!, rotation)
+        const result = await renderCrop(file, src, cropPixels!, rotation, avatar ? AVATAR_MAX_PX : undefined)
         prepared = { ...result, caption: caption.trim() }
       } else {
         prepared = {
@@ -226,12 +234,14 @@ export default function AttachmentPreview({
         </button>
         {kind === 'image' && (
           <div className="flex items-center space-x-2">
-            <button
-              onClick={() => setSquare(s => !s)}
-              className={`px-3 py-1.5 text-sm font-medium rounded-full ${square ? 'bg-white/20' : 'hover:bg-white/10'}`}
-            >
-              Square
-            </button>
+            {!avatar && (
+              <button
+                onClick={() => setSquare(s => !s)}
+                className={`px-3 py-1.5 text-sm font-medium rounded-full ${square ? 'bg-white/20' : 'hover:bg-white/10'}`}
+              >
+                Square
+              </button>
+            )}
             <button
               onClick={() => setRotation(r => (r + 90) % 360)}
               className="flex items-center px-3 py-1.5 text-sm font-medium rounded-full hover:bg-white/10"
@@ -251,6 +261,7 @@ export default function AttachmentPreview({
             zoom={zoom}
             rotation={rotation}
             aspect={aspect}
+            cropShape={avatar ? 'round' : 'rect'}
             onCropChange={setCrop}
             onZoomChange={setZoom}
             onCropComplete={(_, pixels) => setCropPixels(pixels)}
@@ -321,7 +332,9 @@ export default function AttachmentPreview({
           />
         )}
         {error && <p className="text-sm text-red-400 text-center">{error}</p>}
-        <div className="flex items-center space-x-2 max-w-4xl mx-auto">
+        <div className={`flex items-center space-x-2 max-w-4xl mx-auto ${avatar ? 'justify-end' : ''}`}>
+          {!avatar && (
+          <>
           <EmojiButton
             onSelect={emoji => insertAtCursor(captionRef.current, caption, emoji, setCaption)}
             className="p-3 rounded-full text-white/70 hover:text-white hover:bg-white/10 focus:outline-none"
@@ -341,12 +354,14 @@ export default function AttachmentPreview({
             maxLength={1000}
             className="flex-1 p-3 rounded-full bg-white/10 placeholder-white/50 focus:outline-none focus:ring-2 focus:ring-[#22C79A]"
           />
+          </>
+          )}
           <button
             onClick={send}
             disabled={!canSend}
             className="px-5 py-3 bg-[#22C79A] text-[#0B0F14] font-semibold rounded-full disabled:opacity-50 hover:opacity-90 transition-opacity flex-shrink-0"
           >
-            {isPreparing ? 'Preparing...' : 'Send'}
+            {isPreparing ? 'Preparing...' : avatar ? 'Done' : 'Send'}
           </button>
         </div>
       </div>

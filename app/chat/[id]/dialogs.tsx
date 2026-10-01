@@ -34,7 +34,7 @@ function Dialog({ title, onClose, children }: {
 
 export function ConfirmDialog({ title, message, confirmLabel, destructive, onConfirm, onClose }: {
   title: string
-  message: string
+  message?: string
   confirmLabel: string
   destructive?: boolean
   onConfirm: () => Promise<void>
@@ -57,7 +57,7 @@ export function ConfirmDialog({ title, message, confirmLabel, destructive, onCon
 
   return (
     <Dialog title={title} onClose={busy ? () => {} : onClose}>
-      <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">{message}</p>
+      {message && <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">{message}</p>}
       {error && <p className="text-sm text-red-600 dark:text-red-400 mb-3">{error}</p>}
       <div className="flex justify-end space-x-2">
         <button

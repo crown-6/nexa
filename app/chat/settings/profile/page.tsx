@@ -1,7 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
-import Avatar from '@/app/components/Avatar'
+import AvatarEditor from './avatar-editor'
 import ProfileForm from './profile-form'
 import PrivacyToggles from './privacy-toggles'
 
@@ -31,7 +31,7 @@ export default async function ProfilePage() {
       </div>
 
       <div className="flex flex-col items-center text-center mb-8">
-        <Avatar url={profile.avatar_url} name={profile.display_name} className="w-24 h-24 mb-3 text-2xl" />
+        <AvatarEditor userId={user.id} avatarUrl={profile.avatar_url} displayName={profile.display_name} />
         <p className="font-display text-xl font-semibold">{profile.display_name}</p>
         <p className="text-sm text-gray-500">@{profile.username}</p>
         {profile.bio && (

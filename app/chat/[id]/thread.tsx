@@ -6,6 +6,8 @@ import { createClient } from '@/lib/supabase/client'
 import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser, deleteForMe, deleteForEveryone } from '@/app/chat/actions'
 import { ReportDialog, DeleteMessageDialog } from './dialogs'
 import WallpaperLayer, { useWallpaperChanges } from '@/app/chat/wallpaper-layer'
+import EmojiButton from '@/app/components/emoji/EmojiButton'
+import { insertAtCursor } from '@/app/components/emoji/insertAtCursor'
 import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttachment } from './attachment-preview'
 
 interface Attachment {
@@ -211,6 +213,7 @@ export default function Thread({
   useWallpaperChanges(refreshPage)
   const closeDelete = useCallback(() => setDeleteTarget(null), [])
   const bottomRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLInputElement>(null)
   
   const [otherDeliveredAt, setOtherDeliveredAt] = useState<string | null>(initialOtherDeliveredAt)
   const [otherReadAt, setOtherReadAt] = useState<string | null>(initialOtherReadAt)
@@ -862,7 +865,12 @@ export default function Thread({
               </>
             )}
           </div>
+          <EmojiButton
+            onSelect={emoji => insertAtCursor(composerRef.current, body, emoji, setBody)}
+            className="p-3 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 focus:outline-none"
+          />
           <input
+            ref={composerRef}
             type="text"
             value={body}
             onChange={(e) => setBody(e.target.value)}

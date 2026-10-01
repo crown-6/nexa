@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useRef, useMemo } from 'react'
 import Cropper, { type Area, type MediaSize } from 'react-easy-crop'
+import EmojiButton from '@/app/components/emoji/EmojiButton'
+import { insertAtCursor } from '@/app/components/emoji/insertAtCursor'
 
 export type AttachmentKind = 'image' | 'video' | 'audio' | 'document'
 
@@ -128,6 +130,7 @@ export default function AttachmentPreview({
   useEffect(() => () => URL.revokeObjectURL(src), [src])
 
   const [caption, setCaption] = useState('')
+  const captionRef = useRef<HTMLInputElement>(null)
   const [isPreparing, setIsPreparing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -319,7 +322,12 @@ export default function AttachmentPreview({
         )}
         {error && <p className="text-sm text-red-400 text-center">{error}</p>}
         <div className="flex items-center space-x-2 max-w-4xl mx-auto">
+          <EmojiButton
+            onSelect={emoji => insertAtCursor(captionRef.current, caption, emoji, setCaption)}
+            className="p-3 rounded-full text-white/70 hover:text-white hover:bg-white/10 focus:outline-none"
+          />
           <input
+            ref={captionRef}
             type="text"
             value={caption}
             onChange={e => setCaption(e.target.value)}

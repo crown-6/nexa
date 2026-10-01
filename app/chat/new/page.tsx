@@ -46,7 +46,7 @@ export default function NewChatPage() {
 
   return (
     <div className="flex-1 flex flex-col p-4 w-full max-w-2xl mx-auto overflow-y-auto">
-      <h1 className="text-2xl font-bold font-[Sora] mb-6 mt-2">New Chat</h1>
+      <h1 className="text-2xl font-bold font-display mb-6 mt-2">New Chat</h1>
       <input
         type="text"
         placeholder="Search by username or display name..."

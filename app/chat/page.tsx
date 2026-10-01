@@ -94,7 +94,7 @@ export default async function ChatListPage() {
   return (
     <div className="flex-1 flex flex-col p-4 w-full max-w-3xl mx-auto overflow-y-auto">
       <div className="flex justify-between items-center mb-6 mt-2">
-        <h1 className="text-2xl font-bold font-[Sora]">Messages</h1>
+        <h1 className="text-2xl font-bold font-display">Messages</h1>
         <Link href="/chat/new" className="py-1.5 px-4 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] text-sm font-medium rounded hover:opacity-90 transition-opacity">
           New chat
         </Link>

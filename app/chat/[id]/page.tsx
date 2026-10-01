@@ -46,7 +46,8 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
     .from('messages')
     .select('*, message_attachments(*)')
     .eq('conversation_id', id)
-    .is('deleted_at', null)
+    // Your own deleted messages stay as "You deleted this message"; others' are dropped.
+    .or(`deleted_at.is.null,sender_id.eq.${user.id}`)
     .order('created_at', { ascending: false })
     .limit(50)
 

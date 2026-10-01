@@ -190,3 +190,35 @@ export function ReportDialog({ reportedUserId, reportedName, conversationId, mes
     </Dialog>
   )
 }
+
+export function DeleteMessageDialog({ canDeleteForEveryone, onDeleteForEveryone, onDeleteForMe, onClose }: {
+  canDeleteForEveryone: boolean
+  onDeleteForEveryone: () => void
+  onDeleteForMe: () => void
+  onClose: () => void
+}) {
+  const optionClass = 'w-full px-4 py-2.5 text-sm font-medium rounded-lg text-left'
+
+  return (
+    <Dialog title="Delete message?" onClose={onClose}>
+      <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+        {canDeleteForEveryone
+          ? 'Delete for everyone removes it from this chat for both of you. Delete for me only removes it from your view.'
+          : 'This removes the message from your view. Others in the chat still see it.'}
+      </p>
+      <div className="flex flex-col space-y-1">
+        {canDeleteForEveryone && (
+          <button onClick={onDeleteForEveryone} className={`${optionClass} text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/10`}>
+            Delete for everyone
+          </button>
+        )}
+        <button onClick={onDeleteForMe} className={`${optionClass} text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/10`}>
+          Delete for me
+        </button>
+        <button onClick={onClose} className={`${optionClass} hover:bg-gray-100 dark:hover:bg-[#1A2128]`}>
+          Cancel
+        </button>
+      </div>
+    </Dialog>
+  )
+}

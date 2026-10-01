@@ -3,8 +3,8 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser } from '@/app/chat/actions'
-import { ReportDialog } from './dialogs'
+import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser, deleteForMe, deleteForEveryone } from '@/app/chat/actions'
+import { ReportDialog, DeleteMessageDialog } from './dialogs'
 import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttachment } from './attachment-preview'
 
 interface Attachment {
@@ -29,6 +29,7 @@ interface Message {
   body: string
   created_at: string
   edited_at?: string | null
+  deleted_at?: string | null
   message_attachments?: Attachment[]
 }
 
@@ -198,6 +199,8 @@ export default function Thread({
   const [reportTarget, setReportTarget] = useState<{ messageId: string, senderId: string } | null>(null)
   const closeReport = useCallback(() => setReportTarget(null), [])
   const [isUnblocking, setIsUnblocking] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<Message | null>(null)
+  const closeDelete = useCallback(() => setDeleteTarget(null), [])
   const bottomRef = useRef<HTMLDivElement>(null)
   
   const [otherDeliveredAt, setOtherDeliveredAt] = useState<string | null>(initialOtherDeliveredAt)
@@ -231,6 +234,7 @@ export default function Thread({
     let lastLabel = ''
 
     messages.forEach(msg => {
+      if (msg.deleted_at && msg.sender_id !== currentUserId) return
       const label = getDateLabel(new Date(msg.created_at), now)
       if (label !== lastLabel) {
         items.push({ type: 'separator', label, id: `sep-${msg.id}` })
@@ -248,7 +252,7 @@ export default function Thread({
     }
 
     return items
-  }, [messages, pendingUploads, now])
+  }, [messages, pendingUploads, now, currentUserId])
 
   useEffect(() => {
     return () => {
@@ -313,6 +317,33 @@ export default function Thread({
     return () => window.removeEventListener('focus', onFocus)
   }, [conversationId])
 
+  const restoreMessage = (msg: Message) => {
+    setMessages(prev => {
+      const others = prev.filter(m => m.id !== msg.id)
+      return [...others, msg].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+    })
+  }
+
+  const handleDeleteForMe = async (msg: Message) => {
+    setDeleteTarget(null)
+    setMessages(prev => prev.filter(m => m.id !== msg.id))
+    const result = await deleteForMe(msg.id)
+    if (result.error) {
+      restoreMessage(msg)
+      alert(result.error)
+    }
+  }
+
+  const handleDeleteForEveryone = async (msg: Message) => {
+    setDeleteTarget(null)
+    setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, body: '', deleted_at: new Date().toISOString(), message_attachments: [] } : m))
+    const result = await deleteForEveryone(msg.id)
+    if (result.error) {
+      restoreMessage(msg)
+      alert(result.error)
+    }
+  }
+
   const saveEdit = async (msg: Message) => {
     const trimmed = editingText.trim()
     if (!trimmed || trimmed === msg.body) {
@@ -358,7 +389,12 @@ export default function Thread({
             }
           } else if (payload.eventType === 'UPDATE') {
             if (payload.new.deleted_at) {
-              setMessages(prev => prev.filter(msg => msg.id !== payload.new.id))
+              // Your own deleted message stays as a placeholder; anyone else's disappears.
+              if (payload.new.sender_id === currentUserId) {
+                setMessages(prev => prev.map(msg => msg.id === payload.new.id ? { ...msg, body: '', deleted_at: payload.new.deleted_at, message_attachments: [] } : msg))
+              } else {
+                setMessages(prev => prev.filter(msg => msg.id !== payload.new.id))
+              }
             } else {
               setMessages(prev => prev.map(msg => msg.id === payload.new.id ? { ...msg, body: payload.new.body, edited_at: payload.new.edited_at } : msg))
             }
@@ -533,7 +569,8 @@ export default function Thread({
           const isOwn = msg.sender_id === currentUserId
           const msgTimeMs = new Date(msg.created_at).getTime()
           const hasAttachments = msg.message_attachments && msg.message_attachments.length > 0
-          const canEdit = isOwn && !hasAttachments && (now.getTime() - msgTimeMs < EDIT_TIME_LIMIT_MS)
+          const isDeleted = !!msg.deleted_at
+          const canEdit = isOwn && !isDeleted && !hasAttachments && (now.getTime() - msgTimeMs < EDIT_TIME_LIMIT_MS)
           const isEditing = editingMessageId === msg.id
           
           let ticks = null
@@ -555,7 +592,7 @@ export default function Thread({
           }
 
           const canReport = !isOwn
-          const hasMenu = (canEdit || canReport) && !isEditing
+          const hasMenu = !isEditing
           const menuOpen = openMenuId === msg.id
 
           const longPress = {
@@ -611,6 +648,15 @@ export default function Thread({
                         Report
                       </button>
                     )}
+                    <button
+                      onClick={() => {
+                        setDeleteTarget(msg)
+                        setOpenMenuId(null)
+                      }}
+                      className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-red-600 dark:text-red-400 font-medium"
+                    >
+                      Delete
+                    </button>
                   </div>
                 </>
               )}
@@ -620,6 +666,22 @@ export default function Thread({
           const timeLabel = new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           const mediaAttachments = (msg.message_attachments || []).filter(att => att.kind === 'image' || att.kind === 'video')
           const fileAttachments = (msg.message_attachments || []).filter(att => att.kind === 'audio' || att.kind === 'document')
+
+          if (isDeleted) {
+            return (
+              <div key={msg.id} data-date={(msg as any).dateLabel} className="flex flex-col group items-end">
+                <div className="flex items-end flex-row-reverse space-x-reverse space-x-2 max-w-full">
+                  <div {...longPress} className="max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl border border-gray-200 dark:border-gray-800 bg-transparent">
+                    <p className="italic text-[15px] text-gray-500 dark:text-gray-400">You deleted this message</p>
+                  </div>
+                  {menu}
+                </div>
+                <div className="flex items-center mt-1 mx-1">
+                  <span className="text-xs text-gray-500">{timeLabel}</span>
+                </div>
+              </div>
+            )
+          }
 
           if (mediaAttachments.length > 0) {
             const meta = (
@@ -820,6 +882,15 @@ export default function Thread({
             setPreviewFile(null)
             uploadAttachment(prepared, kind)
           }}
+        />
+      )}
+
+      {deleteTarget && (
+        <DeleteMessageDialog
+          canDeleteForEveryone={deleteTarget.sender_id === currentUserId && !deleteTarget.deleted_at}
+          onDeleteForEveryone={() => handleDeleteForEveryone(deleteTarget)}
+          onDeleteForMe={() => handleDeleteForMe(deleteTarget)}
+          onClose={closeDelete}
         />
       )}
 

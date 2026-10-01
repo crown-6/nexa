@@ -232,3 +232,68 @@ export async function reportUser({
 
   if (error) throw new Error(error.message)
 }
+
+// These return an error message instead of throwing, because Next.js hides
+// the message of an error thrown from a server action in production.
+export async function deleteForMe(messageId: string): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  const { error } = await supabase
+    .from('message_hides')
+    .insert({ message_id: messageId, user_id: user.id })
+
+  // Already hidden is not an error.
+  if (error && error.code !== '23505') {
+    console.error('deleteForMe failed:', error)
+    return { error: 'Could not delete this message. Please try again.' }
+  }
+  return {}
+}
+
+export async function deleteForEveryone(messageId: string): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  // Read the attachments first, while the message is still ours to see in full.
+  const { data: attachments } = await supabase
+    .from('message_attachments')
+    .select('id, storage_path')
+    .eq('message_id', messageId)
+
+  const { data: deleted, error } = await supabase
+    .from('messages')
+    .update({ deleted_at: new Date().toISOString() })
+    .eq('id', messageId)
+    .eq('sender_id', user.id)
+    .select('id')
+
+  if (error) {
+    console.error('deleteForEveryone failed:', error)
+    const m = error.message.toLowerCase()
+    if (m.includes('un-delete') || m.includes('undelete') || m.includes('already')) {
+      return { error: 'This message has already been deleted.' }
+    }
+    return { error: 'Could not delete this message for everyone. Please try again.' }
+  }
+  if (!deleted || deleted.length === 0) {
+    return { error: 'You can only delete your own messages for everyone.' }
+  }
+
+  if (attachments && attachments.length > 0) {
+    const { error: storageError } = await supabase.storage
+      .from('attachments')
+      .remove(attachments.map(a => a.storage_path))
+    if (storageError) console.error('Removing attachment files failed:', storageError)
+
+    const { error: rowsError } = await supabase
+      .from('message_attachments')
+      .delete()
+      .eq('message_id', messageId)
+    if (rowsError) console.error('Removing attachment rows failed:', rowsError)
+  }
+
+  return {}
+}

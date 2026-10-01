@@ -191,8 +191,10 @@ export function ReportDialog({ reportedUserId, reportedName, conversationId, mes
   )
 }
 
-export function DeleteMessageDialog({ canDeleteForEveryone, onDeleteForEveryone, onDeleteForMe, onClose }: {
+export function DeleteMessageDialog({ canDeleteForEveryone, receivedFrom, onDeleteForEveryone, onDeleteForMe, onClose }: {
   canDeleteForEveryone: boolean
+  // The sender's name when the message was received rather than sent.
+  receivedFrom?: string | null
   onDeleteForEveryone: () => void
   onDeleteForMe: () => void
   onClose: () => void
@@ -200,11 +202,13 @@ export function DeleteMessageDialog({ canDeleteForEveryone, onDeleteForEveryone,
   const optionClass = 'w-full px-4 py-2.5 text-sm font-medium rounded-lg text-left'
 
   return (
-    <Dialog title="Delete message?" onClose={onClose}>
+    <Dialog title={receivedFrom ? 'Delete this message?' : 'Delete message?'} onClose={onClose}>
       <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-        {canDeleteForEveryone
-          ? 'Delete for everyone removes it from this chat for both of you. Delete for me only removes it from your view.'
-          : 'This removes the message from your view. Others in the chat still see it.'}
+        {receivedFrom
+          ? `It will be removed for you only. ${receivedFrom} will still see it.`
+          : canDeleteForEveryone
+            ? 'Delete for everyone removes it from this chat for both of you. Delete for me only removes it from your view.'
+            : 'This removes the message from your view. Others in the chat still see it.'}
       </p>
       <div className="flex flex-col space-y-1">
         {canDeleteForEveryone && (

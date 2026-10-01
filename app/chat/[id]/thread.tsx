@@ -54,6 +54,7 @@ interface PendingAttachment {
 }
 
 const EDIT_TIME_LIMIT_MS = 15 * 60 * 1000
+const COLLAPSE_MS = 200
 
 function SingleCheck({ className }: { className?: string }) {
   return (
@@ -239,6 +240,7 @@ export default function Thread({
   const closeReport = useCallback(() => setReportTarget(null), [])
   const [isUnblocking, setIsUnblocking] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Message | null>(null)
+  const [hidingIds, setHidingIds] = useState<Set<string>>(new Set())
 
   // A new default wallpaper set in another tab re-reads this chat's wallpaper.
   const refreshPage = useCallback(() => router.refresh(), [router])
@@ -308,6 +310,9 @@ export default function Thread({
     }
   }, [])
 
+  // Scroll down only when something new lands at the bottom, so hiding or
+  // editing a message higher up does not yank the view away.
+  const lastMessageId = messages[messages.length - 1]?.id
   useEffect(() => {
     isAutoScrolling.current = true
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -315,7 +320,7 @@ export default function Thread({
       isAutoScrolling.current = false
     }, 1000)
     return () => clearTimeout(timer)
-  }, [messages, pendingUploads])
+  }, [lastMessageId, pendingUploads.length])
 
   const handleScroll = () => {
     if (isAutoScrolling.current) return
@@ -371,10 +376,23 @@ export default function Thread({
     })
   }
 
+  // Hiding is local to this user: a message_hides row, nothing sent to anyone
+  // else. The message collapses first so the list closes the gap smoothly.
   const handleDeleteForMe = async (msg: Message) => {
     setDeleteTarget(null)
+    setHidingIds(prev => new Set(prev).add(msg.id))
+    const request = deleteForMe(msg.id)
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    await new Promise(resolve => setTimeout(resolve, reduceMotion ? 0 : COLLAPSE_MS))
     setMessages(prev => prev.filter(m => m.id !== msg.id))
-    const result = await deleteForMe(msg.id)
+    setHidingIds(prev => {
+      const next = new Set(prev)
+      next.delete(msg.id)
+      return next
+    })
+
+    const result = await request
     if (result.error) {
       restoreMessage(msg)
       alert(result.error)
@@ -490,6 +508,23 @@ export default function Thread({
       supabase.removeChannel(attachChannel)
     }
   }, [conversationId, currentUserId, supabase])
+
+  // Each row sits in a one-row grid; collapsing that row to 0fr animates the
+  // height away. Clipping is only applied while collapsing so message menus
+  // are never cut off.
+  const withCollapse = (id: string, node: React.ReactNode) => {
+    const hiding = hidingIds.has(id)
+    return (
+      <div
+        key={id}
+        className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out motion-reduce:transition-none ${
+          hiding ? 'grid-rows-[0fr] opacity-0 !mb-0' : 'grid-rows-[1fr]'
+        }`}
+      >
+        <div className={`min-h-0 ${hiding ? 'overflow-hidden' : ''}`}>{node}</div>
+      </div>
+    )
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -658,7 +693,7 @@ export default function Thread({
         onTouchStart={handleUserInteraction}
         onWheel={handleUserInteraction}
       >
-        {renderItems.map((item) => {
+        {renderItems.map((item) => withCollapse(item.id, (() => {
           if ('type' in item && item.type === 'separator') {
             return (
               <div key={item.id} data-date={item.label} className="flex justify-center my-4">
@@ -907,7 +942,7 @@ export default function Thread({
               )}
             </div>
           )
-        })}
+        })()))}
         
         {pendingUploads.map(upload => upload.kind === 'voice' ? (
            <div key={upload.id} data-date="Today" className="flex flex-col items-end">
@@ -1070,6 +1105,7 @@ export default function Thread({
       {deleteTarget && (
         <DeleteMessageDialog
           canDeleteForEveryone={deleteTarget.sender_id === currentUserId && !deleteTarget.deleted_at}
+          receivedFrom={deleteTarget.sender_id === currentUserId ? null : (senderProfiles[deleteTarget.sender_id]?.display_name || 'They')}
           onDeleteForEveryone={() => handleDeleteForEveryone(deleteTarget)}
           onDeleteForMe={() => handleDeleteForMe(deleteTarget)}
           onClose={closeDelete}

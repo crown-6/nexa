@@ -1,5 +1,3 @@
-cd ~/nexa
-cat > DEVLOG.md << 'EOF'
 # Nexa: development log
 
 ## Day 1, Saturday 26 September 2026
@@ -40,9 +38,8 @@ database, there is no way around it through the interface.
 down and I open access deliberately. Forgetting once is how real
 applications leak data.
 
-**Email confirmation turned off during development.** The free tier allows
-only a handful of confirmation emails per hour, which makes testing
-impossible. This goes back on before submission.
+**Email confirmation turned off.** The free tier allows only a handful of
+confirmation emails per hour, which makes testing impossible. It stays off.
 
 ### Problems and how I fixed them
 
@@ -86,4 +83,3 @@ rules rather than replacing the whole thing.
 ### Next
 
 Phase 2: one to one messaging with real time delivery.
-EOF

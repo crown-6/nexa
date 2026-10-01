@@ -3,9 +3,10 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { setWallpaper } from '@/app/chat/actions'
-import WallpaperLayer, { primeWallpaperUrl, useWallpaperUrl } from '@/app/chat/wallpaper-layer'
-import { PRESETS, DEFAULT_BRIGHTNESS, MIN_BRIGHTNESS, MAX_BRIGHTNESS, parseWallpaper } from '@/app/chat/wallpaper-utils'
+import { setWallpaper, resetAllChatWallpapers } from '@/app/chat/actions'
+import WallpaperLayer, { primeWallpaperUrl, useWallpaperUrl, announceWallpaperChange } from '@/app/chat/wallpaper-layer'
+import { PRESETS, DEFAULT_BRIGHTNESS, MIN_BRIGHTNESS, MAX_BRIGHTNESS, parseWallpaper, resolveWallpaper, type WallpaperSetting } from '@/app/chat/wallpaper-utils'
+import { ConfirmDialog } from '@/app/chat/[id]/dialogs'
 
 type Tab = 'solid' | 'art' | 'city' | 'nature' | 'custom'
 
@@ -43,14 +44,25 @@ function CustomThumb({ value }: { value: string }) {
   return <img src={url} alt="Your uploaded wallpaper" className="w-full h-full object-cover" />
 }
 
+// A small picture of any wallpaper value, using thumbnails for presets.
+function WallpaperThumb({ value }: { value: string | null }) {
+  const parsed = parseWallpaper(value)
+  if (!parsed) return <div className="w-full h-full bg-[#F6F7F5] dark:bg-[#0E1318]" />
+  if (parsed.type === 'solid') return <div className="w-full h-full" style={{ backgroundColor: parsed.color }} />
+  if (parsed.type === 'preset') {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={`/wallpapers/${parsed.name}-thumb.webp`} alt="" loading="lazy" className="w-full h-full object-cover" />
+  }
+  return <CustomThumb value={value!} />
+}
+
 export default function WallpaperPicker({
   userId,
   conversationId,
   chatName,
   initialValue,
   initialBrightness,
-  defaultValue,
-  defaultBrightness,
+  defaultSetting,
   returnTo,
 }: {
   userId: string
@@ -58,8 +70,8 @@ export default function WallpaperPicker({
   chatName: string | null
   initialValue: string | null
   initialBrightness: number
-  defaultValue: string | null
-  defaultBrightness: number
+  // The profile default a chat inherits from; null when editing the default itself.
+  defaultSetting: WallpaperSetting | null
   returnTo: string
 }) {
   const router = useRouter()
@@ -75,6 +87,8 @@ export default function WallpaperPicker({
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [confirmReset, setConfirmReset] = useState(false)
+  const [resetMessage, setResetMessage] = useState<string | null>(null)
 
   useEffect(() => {
     fetch('/wallpapers/solids.json')
@@ -84,12 +98,25 @@ export default function WallpaperPicker({
   }, [])
 
   const forChat = conversationId !== null
-  const parsed = parseWallpaper(selected)
-  const showBrightness = parsed?.type === 'preset' || parsed?.type === 'custom'
+  const inheriting = forChat && selected === null
+  const defaultValue = defaultSetting?.wallpaper ?? null
 
-  // In a chat, "Default" previews the profile wallpaper the chat falls back to.
-  const previewValue = selected === null && forChat ? defaultValue : selected
-  const previewBrightness = selected === null && forChat ? defaultBrightness : brightness
+  // What this choice resolves to, using the same rule as the chat itself.
+  const preview = forChat
+    ? resolveWallpaper({ wallpaper: selected, wallpaper_brightness: inheriting ? null : brightness }, defaultSetting)
+    : resolveWallpaper(null, { wallpaper: selected, wallpaper_brightness: brightness })
+  const previewType = parseWallpaper(preview.value)?.type
+  const showBrightness = previewType === 'preset' || previewType === 'custom'
+
+  const changeBrightness = (value: number) => {
+    // A chat that is inheriting gets its own setting the moment its
+    // brightness changes: copy the default in, so the override is explicit.
+    if (inheriting) setSelected(defaultValue)
+    setBrightness(value)
+  }
+
+  const tileClass = (isSelected: boolean) =>
+    `relative overflow-hidden rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B8A68] dark:focus-visible:ring-[#22C79A] ${isSelected ? selectedRing : ''}`
 
   const handleFile = async (file: File) => {
     setUploadError(null)
@@ -144,29 +171,55 @@ export default function WallpaperPicker({
       setIsSaving(false)
       return
     }
+    announceWallpaperChange()
     // Replace rather than go back, so the page we return to is fetched fresh.
     router.replace(returnTo)
   }
 
-  const tileClass = (isSelected: boolean) =>
-    `relative overflow-hidden rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B8A68] dark:focus-visible:ring-[#22C79A] ${isSelected ? selectedRing : ''}`
+  const resetAll = async () => {
+    const result = await resetAllChatWallpapers()
+    if (result.error) throw new Error(result.error)
+    const count = result.count ?? 0
+    setResetMessage(
+      count === 0
+        ? 'All your chats were already using your default wallpaper.'
+        : `${count} ${count === 1 ? 'chat was' : 'chats were'} reset to your default wallpaper.`
+    )
+    announceWallpaperChange()
+    router.refresh()
+  }
+
+  // In a chat, the first tile in every grid puts the chat back on the default.
+  const defaultTile = forChat && (
+    <button
+      onClick={() => setSelected(null)}
+      aria-label="Use my default wallpaper"
+      className={`${tileClass(inheriting)} w-full h-full border border-black/10 dark:border-white/10`}
+    >
+      <WallpaperThumb value={defaultValue} />
+      <span className="absolute inset-x-0 bottom-0 py-0.5 text-[11px] font-medium text-white bg-black/50">
+        {defaultValue ? 'Default' : 'None'}
+      </span>
+      {inheriting && <Check />}
+    </button>
+  )
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="flex-1 overflow-y-auto">
         <div className="w-full max-w-2xl mx-auto p-4">
           <h1 className="text-2xl font-bold font-display mt-2">
-            {forChat ? 'Wallpaper for this chat' : 'Default wallpaper'}
+            {forChat ? 'Wallpaper for this chat' : 'Chat wallpaper'}
           </h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 mb-5">
             {forChat
               ? `This only changes your chat${chatName ? ` with ${chatName}` : ''}. Your other chats keep their wallpaper, and only you see it.`
-              : 'This applies to every chat that does not have its own wallpaper. Only you see it.'}
+              : 'Your default for every chat. Chats you give their own wallpaper keep it. Only you see it.'}
           </p>
 
           {/* a) Live preview */}
           <div className="relative mx-auto w-[240px] max-w-full h-[400px] rounded-[2rem] border-4 border-gray-300 dark:border-gray-700 overflow-hidden bg-[#F6F7F5] dark:bg-[#0E1318] shadow-sm">
-            <WallpaperLayer value={previewValue} brightness={previewBrightness} />
+            <WallpaperLayer value={preview.value} brightness={preview.brightness} />
             <div className="relative h-full flex flex-col justify-end space-y-2 p-3 text-[13px] leading-snug">
               <div className="self-start max-w-[80%] px-3 py-1.5 rounded-2xl bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 text-[#0B0F14] dark:text-[#F6F7F5]">
                 Are you free later?
@@ -203,7 +256,7 @@ export default function WallpaperPicker({
                 max={MAX_BRIGHTNESS}
                 step={5}
                 value={brightness}
-                onChange={e => setBrightness(Number(e.target.value))}
+                onChange={e => changeBrightness(Number(e.target.value))}
                 className="w-full accent-[#0B8A68] dark:accent-[#22C79A]"
               />
             </div>
@@ -231,14 +284,18 @@ export default function WallpaperPicker({
           <div role="tabpanel" className="py-4">
             {tab === 'solid' && (
               <div className="grid grid-cols-4 sm:grid-cols-6 gap-3">
-                <button
-                  onClick={() => setSelected(null)}
-                  aria-label={forChat ? 'Use my default wallpaper' : 'No wallpaper'}
-                  className={`${tileClass(selected === null)} aspect-square border border-dashed border-gray-300 dark:border-gray-700 flex items-center justify-center text-xs font-medium text-gray-500`}
-                >
-                  {forChat ? 'Default' : 'None'}
-                  {selected === null && <Check />}
-                </button>
+                {forChat ? (
+                  <div className="aspect-square flex">{defaultTile}</div>
+                ) : (
+                  <button
+                    onClick={() => setSelected(null)}
+                    aria-label="No wallpaper"
+                    className={`${tileClass(selected === null)} aspect-square border border-dashed border-gray-300 dark:border-gray-700 flex items-center justify-center text-xs font-medium text-gray-500`}
+                  >
+                    None
+                    {selected === null && <Check />}
+                  </button>
+                )}
                 {solids.map(s => {
                   const value = `solid:${s.value}`
                   return (
@@ -259,6 +316,7 @@ export default function WallpaperPicker({
 
             {(tab === 'art' || tab === 'city' || tab === 'nature') && (
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
+                {forChat && <div className="aspect-[3/4] flex">{defaultTile}</div>}
                 {PRESETS[tab].map(name => {
                   const value = `preset:${name}`
                   return (
@@ -308,8 +366,32 @@ export default function WallpaperPicker({
               </div>
             )}
           </div>
+
+          {!forChat && (
+            <div className="border-t border-gray-200 dark:border-gray-800 pt-4 pb-2">
+              <button
+                onClick={() => { setResetMessage(null); setConfirmReset(true) }}
+                className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline"
+              >
+                Reset all chat wallpapers to default
+              </button>
+              <p className="text-xs text-gray-500 mt-1">Chats you gave their own wallpaper go back to this one.</p>
+              {resetMessage && <p className="text-sm text-gray-700 dark:text-gray-300 mt-2">{resetMessage}</p>}
+            </div>
+          )}
         </div>
       </div>
+
+      {confirmReset && (
+        <ConfirmDialog
+          title="Reset all chat wallpapers?"
+          message="Every chat you gave its own wallpaper will go back to your default wallpaper and brightness. This only changes what you see."
+          confirmLabel="Reset all"
+          destructive
+          onConfirm={resetAll}
+          onClose={() => setConfirmReset(false)}
+        />
+      )}
 
       {/* d) Apply and Cancel */}
       <div className="flex-shrink-0 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-[#0B0F14] p-4">

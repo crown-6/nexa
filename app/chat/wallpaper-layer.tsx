@@ -76,3 +76,24 @@ export default function WallpaperLayer({ value, brightness, className = '' }: {
     />
   )
 }
+
+// Tells every other open Nexa tab in this browser that a wallpaper changed,
+// so open chats can re-read theirs. Other devices pick it up on focus,
+// when the chat layout already refreshes.
+const CHANGE_CHANNEL = 'nexa-wallpaper'
+
+export function announceWallpaperChange() {
+  if (typeof BroadcastChannel === 'undefined') return
+  const channel = new BroadcastChannel(CHANGE_CHANNEL)
+  channel.postMessage('changed')
+  channel.close()
+}
+
+export function useWallpaperChanges(onChange: () => void) {
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel(CHANGE_CHANNEL)
+    channel.onmessage = () => onChange()
+    return () => channel.close()
+  }, [onChange])
+}

@@ -350,3 +350,24 @@ export async function setWallpaper({
   }
   return {}
 }
+
+// Puts every one of the current user's chats back on their default
+// wallpaper. Only rows that had their own setting are touched and counted.
+export async function resetAllChatWallpapers(): Promise<{ error?: string, count?: number }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  const { data, error } = await supabase
+    .from('conversation_members')
+    .update({ wallpaper: null, wallpaper_brightness: null })
+    .eq('user_id', user.id)
+    .or('wallpaper.not.is.null,wallpaper_brightness.not.is.null')
+    .select('conversation_id')
+
+  if (error) {
+    console.error('resetAllChatWallpapers failed:', error)
+    return { error: 'Could not reset your chat wallpapers. Please try again.' }
+  }
+  return { count: data?.length ?? 0 }
+}

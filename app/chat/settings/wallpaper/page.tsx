@@ -1,7 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import WallpaperPicker from './picker'
-import { DEFAULT_BRIGHTNESS } from '@/app/chat/wallpaper-utils'
+import { DEFAULT_BRIGHTNESS, resolveWallpaper } from '@/app/chat/wallpaper-utils'
 
 function safeReturnPath(from: string | undefined, fallback: string) {
   // Only same-site paths, never "//other-site".
@@ -28,8 +28,10 @@ export default async function WallpaperPage({
     .eq('id', user.id)
     .single()
 
-  const profileValue: string | null = profile?.wallpaper ?? null
-  const profileBrightness: number = profile?.wallpaper_brightness ?? DEFAULT_BRIGHTNESS
+  const profileSetting = {
+    wallpaper: profile?.wallpaper ?? null,
+    wallpaper_brightness: profile?.wallpaper_brightness ?? DEFAULT_BRIGHTNESS,
+  }
 
   if (!conversationId) {
     return (
@@ -37,11 +39,10 @@ export default async function WallpaperPage({
         userId={user.id}
         conversationId={null}
         chatName={null}
-        initialValue={profileValue}
-        initialBrightness={profileBrightness}
-        defaultValue={null}
-        defaultBrightness={DEFAULT_BRIGHTNESS}
-        returnTo={safeReturnPath(from, '/chat')}
+        initialValue={profileSetting.wallpaper}
+        initialBrightness={profileSetting.wallpaper_brightness}
+        defaultSetting={null}
+        returnTo={safeReturnPath(from, '/chat/settings')}
       />
     )
   }
@@ -79,9 +80,9 @@ export default async function WallpaperPage({
       conversationId={conversationId}
       chatName={chatName}
       initialValue={membership.wallpaper ?? null}
-      initialBrightness={membership.wallpaper_brightness ?? profileBrightness}
-      defaultValue={profileValue}
-      defaultBrightness={profileBrightness}
+      /* An inheriting chat starts the slider at the brightness it inherits. */
+      initialBrightness={resolveWallpaper(membership, profileSetting).brightness}
+      defaultSetting={profileSetting}
       returnTo={safeReturnPath(from, `/chat/${conversationId}`)}
     />
   )

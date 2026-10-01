@@ -30,7 +30,7 @@ export default async function BlockedUsersPage() {
   return (
     <div className="flex-1 flex flex-col p-4 w-full max-w-2xl mx-auto overflow-y-auto">
       <div className="flex items-center mb-6 mt-2">
-        <Link href="/chat" aria-label="Back to chats" className="mr-3 text-gray-500 hover:text-gray-900 dark:hover:text-gray-100 transition-colors">
+        <Link href="/chat/settings" aria-label="Back to settings" className="mr-3 text-gray-500 hover:text-gray-900 dark:hover:text-gray-100 transition-colors">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </Link>
         <h1 className="text-2xl font-bold font-display">Blocked users</h1>

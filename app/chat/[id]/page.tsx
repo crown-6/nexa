@@ -4,6 +4,7 @@ import Link from 'next/link'
 import Thread from './thread'
 import Avatar from '@/app/components/Avatar'
 import ConversationMenu, { type OtherProfile } from './conversation-menu'
+import { resolveWallpaper } from '@/app/chat/wallpaper-utils'
 
 export default async function ConversationPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -53,14 +54,12 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
 
   const messages = (rawMessages || []).reverse()
 
-  // This chat's wallpaper first, then the profile default, then the plain background.
   const { data: myProfile } = await supabase
     .from('profiles')
     .select('wallpaper, wallpaper_brightness')
     .eq('id', user.id)
     .single()
-  const wallpaper: string | null = me?.wallpaper ?? myProfile?.wallpaper ?? null
-  const wallpaperBrightness: number | null = me?.wallpaper_brightness ?? myProfile?.wallpaper_brightness ?? null
+  const wallpaper = resolveWallpaper(me, myProfile)
 
   return (
     <div className="flex flex-col h-full absolute inset-0 bg-white dark:bg-[#0B0F14]">
@@ -86,8 +85,8 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         initialOtherDeliveredAt={otherMember?.last_delivered_at || null}
         initialOtherReadAt={otherMember?.last_read_at || null}
         blockedUserId={isBlocked ? otherMember?.user_id ?? null : null}
-        wallpaper={wallpaper}
-        wallpaperBrightness={wallpaperBrightness}
+        wallpaper={wallpaper.value}
+        wallpaperBrightness={wallpaper.brightness}
       />
     </div>
   )

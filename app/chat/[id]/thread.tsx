@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser, deleteForMe, deleteForEveryone } from '@/app/chat/actions'
 import { ReportDialog, DeleteMessageDialog } from './dialogs'
-import WallpaperLayer from '@/app/chat/wallpaper-layer'
+import WallpaperLayer, { useWallpaperChanges } from '@/app/chat/wallpaper-layer'
 import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttachment } from './attachment-preview'
 
 interface Attachment {
@@ -205,6 +205,10 @@ export default function Thread({
   const closeReport = useCallback(() => setReportTarget(null), [])
   const [isUnblocking, setIsUnblocking] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Message | null>(null)
+
+  // A new default wallpaper set in another tab re-reads this chat's wallpaper.
+  const refreshPage = useCallback(() => router.refresh(), [router])
+  useWallpaperChanges(refreshPage)
   const closeDelete = useCallback(() => setDeleteTarget(null), [])
   const bottomRef = useRef<HTMLDivElement>(null)
   

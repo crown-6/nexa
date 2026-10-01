@@ -35,3 +35,18 @@ export function parseWallpaper(value: string | null | undefined): ParsedWallpape
 export function clampBrightness(n: number) {
   return Math.min(MAX_BRIGHTNESS, Math.max(MIN_BRIGHTNESS, Math.round(n)))
 }
+
+export interface WallpaperSetting {
+  wallpaper: string | null
+  wallpaper_brightness: number | null
+}
+
+// The one place the fallback lives. A chat's own setting (its
+// conversation_members row) wins; null there means "inherit the profile
+// default"; with neither, there is no wallpaper and the plain background shows.
+export function resolveWallpaper(member: WallpaperSetting | null | undefined, profile: WallpaperSetting | null | undefined) {
+  return {
+    value: member?.wallpaper ?? profile?.wallpaper ?? null,
+    brightness: member?.wallpaper_brightness ?? profile?.wallpaper_brightness ?? DEFAULT_BRIGHTNESS,
+  }
+}

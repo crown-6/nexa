@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import Link from 'next/link'
 import Thread from './thread'
 import Avatar from '@/app/components/Avatar'
+import ConversationMenu, { type OtherProfile } from './conversation-menu'
 
 export default async function ConversationPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -13,22 +14,32 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
 
   const { data: members } = await supabase
     .from('conversation_members')
-    .select('user_id, last_delivered_at, last_read_at')
+    .select('user_id, last_delivered_at, last_read_at, cleared_before')
     .eq('conversation_id', id)
 
   if (!members || !members.some(m => m.user_id === user.id)) {
     redirect('/chat')
   }
 
+  const me = members.find(m => m.user_id === user.id)
   const otherMember = members.find(m => m.user_id !== user.id)
-  let otherUser = null
+  let otherUser: OtherProfile | null = null
+  let isBlocked = false
   if (otherMember?.user_id) {
     const { data: profile } = await supabase
       .from('public_profiles')
-      .select('id, display_name, username, avatar_url')
+      .select('id, display_name, username, avatar_url, bio, phone')
       .eq('id', otherMember.user_id)
       .single()
     otherUser = profile
+
+    const { data: block } = await supabase
+      .from('blocks')
+      .select('blocked_id')
+      .eq('blocker_id', user.id)
+      .eq('blocked_id', otherMember.user_id)
+      .maybeSingle()
+    isBlocked = !!block
   }
 
   const { data: rawMessages } = await supabase
@@ -54,13 +65,17 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
             <span className="text-xs text-gray-500">@{otherUser?.username || 'unknown'}</span>
           </div>
         </div>
+        <ConversationMenu conversationId={id} otherUser={otherUser} isBlocked={isBlocked} />
       </header>
+      {/* Keyed on cleared_before so clearing the chat remounts the thread with the new message list. */}
       <Thread
+        key={me?.cleared_before ?? 'never-cleared'}
         conversationId={id}
         initialMessages={messages}
         currentUserId={user.id}
         initialOtherDeliveredAt={otherMember?.last_delivered_at || null}
         initialOtherReadAt={otherMember?.last_read_at || null}
+        blockedUserId={isBlocked ? otherMember?.user_id ?? null : null}
       />
     </div>
   )

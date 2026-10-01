@@ -1,8 +1,10 @@
 'use client'
 
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { sendMessage, markRead, markDelivered, sendAttachment, editMessage } from '@/app/chat/actions'
+import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser } from '@/app/chat/actions'
+import { ReportDialog } from './dialogs'
 import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttachment } from './attachment-preview'
 
 interface Attachment {
@@ -178,18 +180,24 @@ export default function Thread({
   currentUserId,
   initialOtherDeliveredAt,
   initialOtherReadAt,
+  blockedUserId,
 }: {
   conversationId: string
   initialMessages: Message[]
   currentUserId: string
   initialOtherDeliveredAt: string | null
   initialOtherReadAt: string | null
+  blockedUserId: string | null
 }) {
+  const router = useRouter()
   const [messages, setMessages] = useState<Message[]>(initialMessages)
   const [body, setBody] = useState('')
   const [pendingUploads, setPendingUploads] = useState<PendingAttachment[]>([])
   const [showAttachMenu, setShowAttachMenu] = useState(false)
   const [previewFile, setPreviewFile] = useState<{ file: File, kind: AttachmentKind } | null>(null)
+  const [reportTarget, setReportTarget] = useState<{ messageId: string, senderId: string } | null>(null)
+  const closeReport = useCallback(() => setReportTarget(null), [])
+  const [isUnblocking, setIsUnblocking] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   
   const [otherDeliveredAt, setOtherDeliveredAt] = useState<string | null>(initialOtherDeliveredAt)
@@ -546,6 +554,69 @@ export default function Thread({
             }
           }
 
+          const canReport = !isOwn
+          const hasMenu = (canEdit || canReport) && !isEditing
+          const menuOpen = openMenuId === msg.id
+
+          const longPress = {
+            onTouchStart: () => {
+              if (hasMenu) {
+                longPressTimeoutRef.current = setTimeout(() => {
+                  setOpenMenuId(msg.id)
+                }, 500)
+              }
+            },
+            onTouchEnd: () => {
+              if (longPressTimeoutRef.current) clearTimeout(longPressTimeoutRef.current)
+            },
+            onTouchMove: () => {
+              if (longPressTimeoutRef.current) clearTimeout(longPressTimeoutRef.current)
+            },
+          }
+
+          // On small screens the button stays hidden; a long press opens the menu instead.
+          const menu = hasMenu && (
+            <div className={`relative flex-shrink-0 self-center transition-opacity ${menuOpen ? 'block opacity-100' : 'hidden md:block opacity-0 group-hover:opacity-100'}`}>
+              <button
+                onClick={() => setOpenMenuId(menuOpen ? null : msg.id)}
+                aria-label="Message options"
+                className="p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-[#1A2128] text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+              </button>
+              {menuOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setOpenMenuId(null)} />
+                  <div className="absolute top-full mt-1 bg-white dark:bg-[#141A20] shadow-lg rounded-lg border border-gray-200 dark:border-gray-800 z-40 py-1 min-w-[100px] flex flex-col" style={{ right: isOwn ? 0 : 'auto', left: isOwn ? 'auto' : 0 }}>
+                    {canEdit && (
+                      <button
+                        onClick={() => {
+                          setEditingMessageId(msg.id)
+                          setEditingText(msg.body)
+                          setOpenMenuId(null)
+                        }}
+                        className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {canReport && (
+                      <button
+                        onClick={() => {
+                          setReportTarget({ messageId: msg.id, senderId: msg.sender_id })
+                          setOpenMenuId(null)
+                        }}
+                        className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-red-600 dark:text-red-400 font-medium"
+                      >
+                        Report
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )
+
           const timeLabel = new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           const mediaAttachments = (msg.message_attachments || []).filter(att => att.kind === 'image' || att.kind === 'video')
           const fileAttachments = (msg.message_attachments || []).filter(att => att.kind === 'audio' || att.kind === 'document')
@@ -558,8 +629,9 @@ export default function Thread({
               </span>
             )
             return (
-              <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex ${isOwn ? 'justify-end' : 'justify-start'}`}>
+              <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex items-center group space-x-2 ${isOwn ? 'flex-row-reverse space-x-reverse' : ''}`}>
                 <div
+                  {...longPress}
                   className={`overflow-hidden rounded-2xl ${
                     msg.body
                       ? isOwn
@@ -574,6 +646,7 @@ export default function Thread({
                   ))}
                   {msg.body && <p className="px-3 py-2 break-words whitespace-pre-wrap text-[15px] leading-relaxed">{msg.body}</p>}
                 </div>
+                {menu}
               </div>
             )
           }
@@ -587,19 +660,7 @@ export default function Thread({
                       ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
                       : 'bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 text-[#0B0F14] dark:text-[#F6F7F5]'
                   }`}
-                  onTouchStart={() => {
-                    if (canEdit && !isEditing) {
-                      longPressTimeoutRef.current = setTimeout(() => {
-                        setOpenMenuId(msg.id)
-                      }, 500)
-                    }
-                  }}
-                  onTouchEnd={() => {
-                    if (longPressTimeoutRef.current) clearTimeout(longPressTimeoutRef.current)
-                  }}
-                  onTouchMove={() => {
-                    if (longPressTimeoutRef.current) clearTimeout(longPressTimeoutRef.current)
-                  }}
+                  {...longPress}
                 >
                   {isEditing ? (
                     <div className="flex flex-col space-y-2 min-w-[200px] w-full max-w-[calc(100vw-80px)]">
@@ -642,33 +703,7 @@ export default function Thread({
                   )}
                 </div>
 
-                {canEdit && !isEditing && (
-                  <div className="relative opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0 self-center hidden md:block">
-                    <button
-                      onClick={() => setOpenMenuId(openMenuId === msg.id ? null : msg.id)}
-                      className="p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-[#1A2128] text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
-                    >
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
-                    </button>
-                    {openMenuId === msg.id && (
-                      <>
-                        <div className="fixed inset-0 z-30" onClick={() => setOpenMenuId(null)} />
-                        <div className="absolute top-full mt-1 bg-white dark:bg-[#141A20] shadow-lg rounded-lg border border-gray-200 dark:border-gray-800 z-40 py-1 min-w-[100px] flex flex-col" style={{ right: isOwn ? 0 : 'auto', left: isOwn ? 'auto' : 0 }}>
-                          <button
-                            onClick={() => {
-                              setEditingMessageId(msg.id)
-                              setEditingText(msg.body)
-                              setOpenMenuId(null)
-                            }}
-                            className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
-                          >
-                            Edit
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
+                {menu}
               </div>
 
               <div className="flex items-center mt-1 mx-1 space-x-1">
@@ -700,6 +735,28 @@ export default function Thread({
       </div>
 
       <div className="p-4 bg-white dark:bg-[#0B0F14] border-t border-gray-200 dark:border-gray-800 flex-shrink-0">
+        {blockedUserId ? (
+          <div className="flex items-center justify-between space-x-3 max-w-4xl mx-auto">
+            <p className="text-sm text-gray-600 dark:text-gray-400">You blocked this person. Unblock to send messages.</p>
+            <button
+              onClick={async () => {
+                setIsUnblocking(true)
+                try {
+                  await unblockUser(blockedUserId)
+                  router.refresh()
+                } catch (err) {
+                  alert(err instanceof Error ? err.message : 'Could not unblock')
+                } finally {
+                  setIsUnblocking(false)
+                }
+              }}
+              disabled={isUnblocking}
+              className="py-1.5 px-4 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] text-sm font-medium rounded-full hover:opacity-90 disabled:opacity-50 transition-opacity flex-shrink-0"
+            >
+              {isUnblocking ? 'Unblocking...' : 'Unblock'}
+            </button>
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="flex items-center space-x-2 max-w-4xl mx-auto">
           <div className="relative">
             <button
@@ -750,6 +807,7 @@ export default function Thread({
             </svg>
           </button>
         </form>
+        )}
       </div>
 
       {previewFile && (
@@ -762,6 +820,16 @@ export default function Thread({
             setPreviewFile(null)
             uploadAttachment(prepared, kind)
           }}
+        />
+      )}
+
+      {reportTarget && (
+        <ReportDialog
+          reportedUserId={reportTarget.senderId}
+          reportedName=""
+          conversationId={conversationId}
+          messageId={reportTarget.messageId}
+          onClose={closeReport}
         />
       )}
     </div>

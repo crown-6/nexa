@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
+import Link from 'next/link'
 import Avatar from '@/app/components/Avatar'
 import { createClient } from '@/lib/supabase/client'
 import { updateAvatarUrl } from './actions'
@@ -229,7 +230,15 @@ export default function ProfileMenu({
                 </div>
               )}
 
-              <form action={signOut} className="border-t border-gray-100 dark:border-gray-800/50 mt-1">
+              <Link
+                href="/chat/settings/blocked"
+                onClick={() => setIsOpen(false)}
+                className="block border-t border-gray-100 dark:border-gray-800/50 mt-1 px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#0E1318] text-gray-700 dark:text-gray-300"
+              >
+                Blocked users
+              </Link>
+
+              <form action={signOut} className="border-t border-gray-100 dark:border-gray-800/50">
                 <button
                   type="submit"
                   className="w-full text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#0E1318] text-gray-700 dark:text-gray-300"

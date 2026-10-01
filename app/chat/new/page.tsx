@@ -10,11 +10,20 @@ export default function NewChatPage() {
   const [results, setResults] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null)
+  const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     const supabase = createClient()
     supabase.auth.getUser().then(({ data: { user } }) => {
-      if (user) setCurrentUserId(user.id)
+      if (!user) return
+      setCurrentUserId(user.id)
+      supabase
+        .from('blocks')
+        .select('blocked_id')
+        .eq('blocker_id', user.id)
+        .then(({ data }) => {
+          if (data) setBlockedIds(new Set(data.map(b => b.blocked_id)))
+        })
     })
   }, [])
 
@@ -33,16 +42,14 @@ export default function NewChatPage() {
         .or(`username.ilike.%${term}%,display_name.ilike.%${term}%`)
         .limit(20)
 
-      if (data && currentUserId) {
-        setResults(data.filter(u => u.id !== currentUserId))
-      } else if (data) {
-        setResults(data)
+      if (data) {
+        setResults(data.filter(u => u.id !== currentUserId && !blockedIds.has(u.id)))
       }
       setLoading(false)
     }, 300)
 
     return () => clearTimeout(timer)
-  }, [term, currentUserId])
+  }, [term, currentUserId, blockedIds])
 
   return (
     <div className="flex-1 flex flex-col p-4 w-full max-w-2xl mx-auto overflow-y-auto">

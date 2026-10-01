@@ -160,3 +160,75 @@ export async function updateAvatarUrl(url: string | null) {
 
   if (error) throw new Error(error.message)
 }
+
+export async function clearChat(conversationId: string) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('Unauthorized')
+
+  const { error } = await supabase
+    .from('conversation_members')
+    .update({ cleared_before: new Date().toISOString() })
+    .eq('conversation_id', conversationId)
+    .eq('user_id', user.id)
+
+  if (error) throw new Error(error.message)
+}
+
+export async function blockUser(userId: string) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('Unauthorized')
+
+  const { error } = await supabase
+    .from('blocks')
+    .insert({ blocker_id: user.id, blocked_id: userId })
+
+  // Already blocked is not an error.
+  if (error && error.code !== '23505') throw new Error(error.message)
+}
+
+export async function unblockUser(userId: string) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('Unauthorized')
+
+  const { error } = await supabase
+    .from('blocks')
+    .delete()
+    .eq('blocker_id', user.id)
+    .eq('blocked_id', userId)
+
+  if (error) throw new Error(error.message)
+}
+
+export async function reportUser({
+  reportedUserId,
+  conversationId,
+  messageId,
+  reason,
+  details,
+}: {
+  reportedUserId: string
+  conversationId?: string | null
+  messageId?: string | null
+  reason: 'spam' | 'harassment' | 'inappropriate_content' | 'impersonation' | 'other'
+  details?: string
+}) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('Unauthorized')
+
+  const { error } = await supabase
+    .from('reports')
+    .insert({
+      reporter_id: user.id,
+      reported_user_id: reportedUserId,
+      conversation_id: conversationId ?? null,
+      message_id: messageId ?? null,
+      reason,
+      details: details?.trim() || null,
+    })
+
+  if (error) throw new Error(error.message)
+}

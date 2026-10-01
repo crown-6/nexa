@@ -152,11 +152,12 @@ function MediaAttachment({ attachment, supabase, meta }: {
   )
 }
 
-function VoiceAttachment({ attachment, supabase, isOwn, sender }: {
+function VoiceAttachment({ attachment, supabase, isOwn, sender, meta }: {
   attachment: Attachment
   supabase: ReturnType<typeof createClient>
   isOwn: boolean
   sender: SenderProfile | undefined
+  meta: React.ReactNode
 }) {
   const url = useSignedUrl(attachment.storage_path, supabase)
   return (
@@ -167,6 +168,7 @@ function VoiceAttachment({ attachment, supabase, isOwn, sender }: {
       isOwn={isOwn}
       avatarUrl={sender?.avatar_url ?? null}
       name={sender?.display_name ?? null}
+      meta={meta}
     />
   )
 }
@@ -769,6 +771,25 @@ export default function Thread({
           const mediaAttachments = (msg.message_attachments || []).filter(att => att.kind === 'image' || att.kind === 'video')
           const fileAttachments = (msg.message_attachments || []).filter(att => att.kind === 'audio' || att.kind === 'document')
           const voiceAttachments = (msg.message_attachments || []).filter(att => att.kind === 'voice')
+          const isVoice = voiceAttachments.length > 0
+
+          // Inside a voice bubble the ticks sit on the bubble colour, so they
+          // take the bubble's text colour rather than the grey used outside.
+          let voiceMeta = null
+          if (isVoice) {
+            const readTime = otherReadAt ? new Date(otherReadAt).getTime() : 0
+            const deliveredTime = otherDeliveredAt ? new Date(otherDeliveredAt).getTime() : 0
+            voiceMeta = (
+              <>
+                <span className="opacity-80">{timeLabel}</span>
+                {isOwn && (readTime >= msgTimeMs
+                  ? <DoubleCheck className="text-[#4FC3F7]" />
+                  : deliveredTime >= msgTimeMs
+                    ? <DoubleCheck className="opacity-80" />
+                    : <SingleCheck className="opacity-80" />)}
+              </>
+            )
+          }
 
           if (isDeleted) {
             return (
@@ -818,9 +839,10 @@ export default function Thread({
 
           return (
             <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex flex-col group ${isOwn ? 'items-end' : 'items-start'}`}>
-              <div className={`flex items-end ${isOwn ? 'flex-row-reverse space-x-reverse space-x-2' : 'space-x-2'} max-w-full`}>
+              {/* A voice row spans the full width so the bubble's percentage max-width has a definite base. */}
+              <div className={`flex items-end ${isOwn ? 'flex-row-reverse space-x-reverse space-x-2' : 'space-x-2'} max-w-full ${isVoice ? 'w-full' : ''}`}>
                 <div
-                  className={`max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl ${
+                  className={`max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl ${isVoice ? 'w-72 min-w-0 overflow-hidden' : ''} ${
                     isOwn
                       ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
                       : 'bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 text-[#0B0F14] dark:text-[#F6F7F5]'
@@ -857,7 +879,7 @@ export default function Thread({
                   ) : (
                     <>
                       {voiceAttachments.map(att => (
-                        <VoiceAttachment key={att.id} attachment={att} supabase={supabase} isOwn={isOwn} sender={senderProfiles[msg.sender_id]} />
+                        <VoiceAttachment key={att.id} attachment={att} supabase={supabase} isOwn={isOwn} sender={senderProfiles[msg.sender_id]} meta={voiceMeta} />
                       ))}
                       {fileAttachments.length > 0 && (
                         <div className={`flex flex-col space-y-2 ${msg.body ? 'mb-2' : ''}`}>
@@ -874,13 +896,15 @@ export default function Thread({
                 {menu}
               </div>
 
-              <div className="flex items-center mt-1 mx-1 space-x-1">
-                {msg.edited_at && <span className="text-[10px] text-gray-400 font-medium uppercase mr-1">Edited</span>}
-                <span className="text-xs text-gray-500">
-                  {timeLabel}
-                </span>
-                {isOwn && ticks && <span className="ml-1">{ticks}</span>}
-              </div>
+              {!isVoice && (
+                <div className="flex items-center mt-1 mx-1 space-x-1">
+                  {msg.edited_at && <span className="text-[10px] text-gray-400 font-medium uppercase mr-1">Edited</span>}
+                  <span className="text-xs text-gray-500">
+                    {timeLabel}
+                  </span>
+                  {isOwn && ticks && <span className="ml-1">{ticks}</span>}
+                </div>
+              )}
             </div>
           )
         })}

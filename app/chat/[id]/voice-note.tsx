@@ -9,13 +9,15 @@ const SPEEDS = [1, 1.5, 2]
 // Only one voice note plays at a time across the page.
 let activeAudio: HTMLAudioElement | null = null
 
-export default function VoiceNotePlayer({ url, durationSeconds, waveform, isOwn, avatarUrl, name }: {
+export default function VoiceNotePlayer({ url, durationSeconds, waveform, isOwn, avatarUrl, name, meta }: {
   url: string | null
   durationSeconds: number
   waveform: number[] | null
   isOwn: boolean
   avatarUrl: string | null
   name: string | null
+  // Time and ticks, shown inside the bubble at the bottom right.
+  meta?: React.ReactNode
 }) {
   const audioRef = useRef<HTMLAudioElement>(null)
   const objectUrlRef = useRef<string | null>(null)
@@ -99,12 +101,17 @@ export default function VoiceNotePlayer({ url, durationSeconds, waveform, isOwn,
     if (audioRef.current) audioRef.current.playbackRate = SPEEDS[next]
   }
 
-  const playedColour = isOwn ? 'bg-white dark:bg-[#0B0F14]' : 'bg-[#0B8A68] dark:bg-[#22C79A]'
-  const unplayedColour = isOwn ? 'bg-white/40 dark:bg-[#0B0F14]/30' : 'bg-gray-300 dark:bg-gray-600'
+  const playedColour = isOwn ? 'fill-white dark:fill-[#0B0F14]' : 'fill-[#0B8A68] dark:fill-[#22C79A]'
+  const unplayedColour = isOwn ? 'fill-white/40 dark:fill-[#0B0F14]/30' : 'fill-gray-300 dark:fill-gray-600'
+
+  // Bars are placed in viewBox units from the array length alone, so the
+  // waveform fits whatever width the bubble gives it.
+  const slot = 100 / bars.length
+  const barWidth = 100 / (bars.length * 1.6)
 
   return (
-    <div className="flex items-center space-x-3 w-64 max-w-full">
-      <Avatar url={avatarUrl} name={name} className="w-10 h-10 text-sm" />
+    <div className="flex items-center space-x-3 w-full min-w-0">
+      <Avatar url={avatarUrl} name={name} className="w-10 h-10 text-sm flex-shrink-0" />
 
       <button
         type="button"
@@ -122,7 +129,8 @@ export default function VoiceNotePlayer({ url, durationSeconds, waveform, isOwn,
         )}
       </button>
 
-      <div className="flex-1 min-w-0">
+      {/* min-width:0 lets this column shrink below its content; it is the only part that flexes. */}
+      <div className="min-w-0" style={{ flex: '1 1 auto' }}>
         <div
           role="slider"
           aria-label="Voice note position"
@@ -131,21 +139,33 @@ export default function VoiceNotePlayer({ url, durationSeconds, waveform, isOwn,
           aria-valuenow={Math.round(position)}
           tabIndex={0}
           onClick={seek}
-          className="flex items-center h-8 space-x-[2px] cursor-pointer"
+          className="cursor-pointer"
         >
-          {bars.map((value, i) => (
-            <span
-              key={i}
-              className={`flex-1 min-w-[2px] rounded-full ${i / bars.length < progress ? playedColour : unplayedColour}`}
-              style={{ height: `${Math.max(10, Math.min(100, value))}%` }}
-            />
-          ))}
+          <svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden style={{ width: '100%', height: 28, display: 'block' }}>
+            {bars.map((value, i) => {
+              const height = Math.max(3, (Math.min(100, Math.max(0, value)) / 100) * 32)
+              return (
+                <rect
+                  key={i}
+                  x={i * slot}
+                  y={(32 - height) / 2}
+                  width={barWidth}
+                  height={height}
+                  rx={barWidth / 2}
+                  className={i / bars.length < progress ? playedColour : unplayedColour}
+                />
+              )
+            })}
+          </svg>
         </div>
-        <div className="flex items-center justify-between mt-0.5 text-[11px] opacity-80 tabular-nums">
-          <span>{failed ? "Couldn't load" : formatClock(playing || position > 0 ? position : duration)}</span>
-          <button type="button" onClick={cycleSpeed} className="px-1.5 rounded-full bg-black/10 dark:bg-black/20 font-semibold">
-            {SPEEDS[speedIndex]}x
-          </button>
+        <div className="flex items-center justify-between mt-0.5 text-[11px] tabular-nums">
+          <div className="flex items-center space-x-1.5 flex-shrink-0 opacity-80">
+            <span className="flex-shrink-0">{failed ? "Couldn't load" : formatClock(playing || position > 0 ? position : duration)}</span>
+            <button type="button" onClick={cycleSpeed} className="flex-shrink-0 px-1.5 rounded-full bg-black/10 dark:bg-black/20 font-semibold">
+              {SPEEDS[speedIndex]}x
+            </button>
+          </div>
+          {meta && <div className="flex items-center space-x-1 flex-shrink-0 ml-2">{meta}</div>}
         </div>
       </div>
 

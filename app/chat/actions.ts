@@ -371,3 +371,85 @@ export async function resetAllChatWallpapers(): Promise<{ error?: string, count?
   }
   return { count: data?.length ?? 0 }
 }
+
+// Voice notes are sent in three steps so the file can live under the
+// message's id: create the message, upload, then attach.
+export async function createVoiceMessage(conversationId: string): Promise<{ id?: string, error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  const { data, error } = await supabase
+    .from('messages')
+    .insert({ conversation_id: conversationId, sender_id: user.id, body: '' })
+    .select('id')
+    .single()
+
+  if (error || !data) {
+    console.error('createVoiceMessage failed:', error)
+    return { error: 'Could not send your voice note. Please try again.' }
+  }
+  return { id: data.id }
+}
+
+export async function attachVoiceNote({
+  messageId,
+  conversationId,
+  storagePath,
+  sizeBytes,
+  mimeType,
+  durationSeconds,
+  waveform,
+}: {
+  messageId: string
+  conversationId: string
+  storagePath: string
+  sizeBytes: number
+  mimeType: string
+  durationSeconds: number
+  waveform: number[]
+}): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  if (!storagePath.startsWith(`${conversationId}/${messageId}/`)) {
+    return { error: 'Could not send your voice note. Please try again.' }
+  }
+
+  const { error } = await supabase
+    .from('message_attachments')
+    .insert({
+      message_id: messageId,
+      conversation_id: conversationId,
+      kind: 'voice',
+      storage_path: storagePath,
+      original_name: storagePath.split('/').pop() ?? 'voice-note',
+      mime_type: mimeType,
+      size_bytes: sizeBytes,
+      duration_seconds: Math.max(1, Math.round(durationSeconds)),
+      waveform: waveform.slice(0, 100).map(v => Math.min(100, Math.max(0, Math.round(v)))),
+    })
+
+  if (error) {
+    console.error('attachVoiceNote failed:', error)
+    return { error: 'Could not send your voice note. Please try again.' }
+  }
+  return {}
+}
+
+// Removes a voice message whose audio never made it, so no empty bubble is
+// left behind. The delete policy only allows empty messages with no attachment.
+export async function discardVoiceMessage(messageId: string): Promise<void> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return
+
+  const { error } = await supabase
+    .from('messages')
+    .delete()
+    .eq('id', messageId)
+    .eq('sender_id', user.id)
+
+  if (error) console.error('discardVoiceMessage failed:', error)
+}

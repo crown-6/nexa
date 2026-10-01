@@ -3,18 +3,20 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser, deleteForMe, deleteForEveryone } from '@/app/chat/actions'
+import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser, deleteForMe, deleteForEveryone, createVoiceMessage, attachVoiceNote, discardVoiceMessage } from '@/app/chat/actions'
 import { ReportDialog, DeleteMessageDialog } from './dialogs'
 import WallpaperLayer, { useWallpaperChanges } from '@/app/chat/wallpaper-layer'
 import EmojiButton from '@/app/components/emoji/EmojiButton'
 import { insertAtCursor } from '@/app/components/emoji/insertAtCursor'
 import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttachment } from './attachment-preview'
+import { useVoiceRecorder, RecordingBar, MicIcon, formatClock, type VoiceRecording } from './voice-recorder'
+import VoiceNotePlayer from './voice-note'
 
 interface Attachment {
   id: string
   message_id: string
   conversation_id: string
-  kind: 'image' | 'video' | 'audio' | 'document'
+  kind: 'image' | 'video' | 'audio' | 'document' | 'voice'
   storage_path: string
   original_name: string
   mime_type: string
@@ -22,7 +24,13 @@ interface Attachment {
   width?: number
   height?: number
   duration_seconds?: number
+  waveform?: number[] | null
   created_at: string
+}
+
+export interface SenderProfile {
+  avatar_url: string | null
+  display_name: string | null
 }
 
 interface Message {
@@ -39,9 +47,10 @@ interface Message {
 interface PendingAttachment {
   id: string
   name: string
-  kind: AttachmentKind
+  kind: AttachmentKind | 'voice'
   progress: number
   error?: string
+  durationSeconds?: number
 }
 
 const EDIT_TIME_LIMIT_MS = 15 * 60 * 1000
@@ -143,6 +152,25 @@ function MediaAttachment({ attachment, supabase, meta }: {
   )
 }
 
+function VoiceAttachment({ attachment, supabase, isOwn, sender }: {
+  attachment: Attachment
+  supabase: ReturnType<typeof createClient>
+  isOwn: boolean
+  sender: SenderProfile | undefined
+}) {
+  const url = useSignedUrl(attachment.storage_path, supabase)
+  return (
+    <VoiceNotePlayer
+      url={url}
+      durationSeconds={Number(attachment.duration_seconds ?? 0)}
+      waveform={attachment.waveform ?? null}
+      isOwn={isOwn}
+      avatarUrl={sender?.avatar_url ?? null}
+      name={sender?.display_name ?? null}
+    />
+  )
+}
+
 function FileAttachment({ attachment, supabase }: { attachment: Attachment, supabase: ReturnType<typeof createClient> }) {
   const url = useSignedUrl(attachment.storage_path, supabase)
 
@@ -187,6 +215,7 @@ export default function Thread({
   blockedUserId,
   wallpaper,
   wallpaperBrightness,
+  senderProfiles,
 }: {
   conversationId: string
   initialMessages: Message[]
@@ -196,6 +225,7 @@ export default function Thread({
   blockedUserId: string | null
   wallpaper: string | null
   wallpaperBrightness: number | null
+  senderProfiles: Record<string, SenderProfile>
 }) {
   const router = useRouter()
   const [messages, setMessages] = useState<Message[]>(initialMessages)
@@ -247,6 +277,9 @@ export default function Thread({
 
     messages.forEach(msg => {
       if (msg.deleted_at && msg.sender_id !== currentUserId) return
+      // A message with no text and no attachment yet is an attachment still
+      // on its way, or a voice note whose upload failed and is being removed.
+      if (!msg.deleted_at && !msg.body && !(msg.message_attachments && msg.message_attachments.length > 0)) return
       const label = getDateLabel(new Date(msg.created_at), now)
       if (label !== lastLabel) {
         items.push({ type: 'separator', label, id: `sep-${msg.id}` })
@@ -516,6 +549,61 @@ export default function Thread({
     }
   }
 
+  const [voiceError, setVoiceError] = useState<string | null>(null)
+
+  const sendVoice = useCallback(async (recording: VoiceRecording) => {
+    const pendingId = crypto.randomUUID()
+    setVoiceError(null)
+    setPendingUploads(prev => [...prev, { id: pendingId, name: 'Voice message', kind: 'voice', progress: 0, durationSeconds: recording.durationSeconds }])
+    const fail = (message: string) => {
+      setPendingUploads(prev => prev.filter(p => p.id !== pendingId))
+      setVoiceError(message)
+    }
+
+    const created = await createVoiceMessage(conversationId)
+    if (!created.id) {
+      fail(created.error ?? 'Could not send your voice note. Please try again.')
+      return
+    }
+
+    const extension = recording.mimeType.includes('mp4') ? 'm4a' : recording.mimeType.includes('ogg') ? 'ogg' : 'webm'
+    const path = `${conversationId}/${created.id}/${crypto.randomUUID()}.${extension}`
+    const { error: uploadError } = await supabase.storage.from('attachments').upload(path, recording.blob, {
+      contentType: recording.mimeType,
+    })
+    if (uploadError) {
+      console.error('Voice note upload failed:', uploadError)
+      await discardVoiceMessage(created.id)
+      fail('Your voice note could not be uploaded. Please try again.')
+      return
+    }
+
+    const attached = await attachVoiceNote({
+      messageId: created.id,
+      conversationId,
+      storagePath: path,
+      sizeBytes: recording.blob.size,
+      mimeType: recording.mimeType,
+      durationSeconds: recording.durationSeconds,
+      waveform: recording.waveform,
+    })
+    if (attached.error) {
+      await supabase.storage.from('attachments').remove([path])
+      await discardVoiceMessage(created.id)
+      fail(attached.error)
+      return
+    }
+
+    setPendingUploads(prev => prev.filter(p => p.id !== pendingId))
+  }, [conversationId, supabase])
+
+  const recorder = useVoiceRecorder(sendVoice)
+  const composerError = recorder.error ?? voiceError
+  const clearComposerError = () => {
+    recorder.clearError()
+    setVoiceError(null)
+  }
+
   // Choosing a file opens the preview sheet; nothing uploads until Send.
   const openPreview = (file: File, kind: AttachmentKind) => {
     setShowAttachMenu(false)
@@ -680,6 +768,7 @@ export default function Thread({
           const timeLabel = new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           const mediaAttachments = (msg.message_attachments || []).filter(att => att.kind === 'image' || att.kind === 'video')
           const fileAttachments = (msg.message_attachments || []).filter(att => att.kind === 'audio' || att.kind === 'document')
+          const voiceAttachments = (msg.message_attachments || []).filter(att => att.kind === 'voice')
 
           if (isDeleted) {
             return (
@@ -767,6 +856,9 @@ export default function Thread({
                     </div>
                   ) : (
                     <>
+                      {voiceAttachments.map(att => (
+                        <VoiceAttachment key={att.id} attachment={att} supabase={supabase} isOwn={isOwn} sender={senderProfiles[msg.sender_id]} />
+                      ))}
                       {fileAttachments.length > 0 && (
                         <div className={`flex flex-col space-y-2 ${msg.body ? 'mb-2' : ''}`}>
                           {fileAttachments.map(att => (
@@ -793,7 +885,22 @@ export default function Thread({
           )
         })}
         
-        {pendingUploads.map(upload => (
+        {pendingUploads.map(upload => upload.kind === 'voice' ? (
+           <div key={upload.id} data-date="Today" className="flex flex-col items-end">
+              <div className="max-w-[85%] sm:max-w-[75%] px-4 py-3 rounded-2xl bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] opacity-70">
+                <div className="flex items-center space-x-3 text-sm">
+                  {upload.error ? (
+                    <span className="font-bold">Voice note failed</span>
+                  ) : (
+                    <>
+                      <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin flex-shrink-0" />
+                      <span>Voice message · {formatClock(upload.durationSeconds ?? 0)}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+           </div>
+        ) : (
            <div key={upload.id} data-date="Today" className="flex flex-col items-end">
               <div className="max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] opacity-70">
                 <div className="flex items-center space-x-2 text-sm">
@@ -832,7 +939,13 @@ export default function Thread({
               {isUnblocking ? 'Unblocking...' : 'Unblock'}
             </button>
           </div>
+        ) : recorder.status !== 'idle' ? (
+          <RecordingBar recorder={recorder} />
         ) : (
+        <>
+        {composerError && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400 max-w-4xl mx-auto mb-2">{composerError}</p>
+        )}
         <form onSubmit={handleSubmit} className="flex items-center space-x-2 max-w-4xl mx-auto">
           <div className="relative">
             <button
@@ -873,21 +986,47 @@ export default function Thread({
             ref={composerRef}
             type="text"
             value={body}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={(e) => {
+              setBody(e.target.value)
+              if (composerError) clearComposerError()
+            }}
             placeholder="Type a message..."
             className="flex-1 p-3 border border-gray-300 dark:border-gray-700 rounded-full bg-[#F6F7F5] dark:bg-[#0E1318] focus:outline-none focus:border-[#0B8A68] dark:focus:border-[#22C79A]"
           />
-          <button
-            type="submit"
-            disabled={!body.trim()}
-            className="p-3 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] rounded-full disabled:opacity-50 hover:opacity-90 transition-opacity flex-shrink-0"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="22" y1="2" x2="11" y2="13"></line>
-              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-            </svg>
-          </button>
+          {body.trim() ? (
+            <button
+              type="submit"
+              aria-label="Send message"
+              className="p-3 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] rounded-full hover:opacity-90 transition-opacity flex-shrink-0"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"></line>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="Record voice note. Hold to record, or tap to record hands-free."
+              onPointerDown={e => {
+                clearComposerError()
+                recorder.onMicPointerDown(e)
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  clearComposerError()
+                  recorder.startLocked()
+                }
+              }}
+              style={{ touchAction: 'none' }}
+              className="p-3 bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] rounded-full hover:opacity-90 transition-opacity flex-shrink-0"
+            >
+              <MicIcon />
+            </button>
+          )}
         </form>
+        </>
         )}
       </div>
 

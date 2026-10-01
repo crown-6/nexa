@@ -75,6 +75,7 @@ export default async function ChatListPage() {
         previewText = kind === 'image' ? 'Photo' 
                     : kind === 'video' ? 'Video'
                     : kind === 'audio' ? 'Audio'
+                    : kind === 'voice' ? 'Voice message'
                     : 'Document'
       }
 

@@ -56,10 +56,16 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
 
   const { data: myProfile } = await supabase
     .from('profiles')
-    .select('wallpaper, wallpaper_brightness')
+    .select('wallpaper, wallpaper_brightness, avatar_url, display_name')
     .eq('id', user.id)
     .single()
   const wallpaper = resolveWallpaper(me, myProfile)
+
+  // Avatars for voice note bubbles, keyed by sender.
+  const senderProfiles: Record<string, { avatar_url: string | null, display_name: string | null }> = {
+    [user.id]: { avatar_url: myProfile?.avatar_url ?? null, display_name: myProfile?.display_name ?? null },
+  }
+  if (otherUser) senderProfiles[otherUser.id] = { avatar_url: otherUser.avatar_url, display_name: otherUser.display_name }
 
   return (
     <div className="flex flex-col h-full absolute inset-0 bg-white dark:bg-[#0B0F14]">
@@ -87,6 +93,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         blockedUserId={isBlocked ? otherMember?.user_id ?? null : null}
         wallpaper={wallpaper.value}
         wallpaperBrightness={wallpaper.brightness}
+        senderProfiles={senderProfiles}
       />
     </div>
   )

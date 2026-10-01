@@ -2,6 +2,11 @@ import Link from 'next/link'
 
 const ITEMS = [
   {
+    href: '/chat/settings/profile',
+    label: 'Profile',
+    description: 'Your name, username, bio and privacy',
+  },
+  {
     href: `/chat/settings/wallpaper?from=${encodeURIComponent('/chat/settings')}`,
     label: 'Chat wallpaper',
     description: 'Your default background for every chat',

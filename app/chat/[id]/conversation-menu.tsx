@@ -88,7 +88,7 @@ export default function ConversationMenu({ conversationId, otherUser, isBlocked 
             <Avatar url={otherUser.avatar_url} name={otherUser.display_name} className="w-24 h-24 mb-3 text-2xl" />
             <h2 className="font-display text-xl font-semibold">{otherUser.display_name}</h2>
             {otherUser.username && <p className="text-sm text-gray-500">@{otherUser.username}</p>}
-            {otherUser.bio && <p className="mt-3 text-sm whitespace-pre-wrap break-words">{otherUser.bio}</p>}
+            {otherUser.bio && <p className="mt-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{otherUser.bio}</p>}
             {otherUser.phone && <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">{otherUser.phone}</p>}
             <button onClick={closeDialog} className="mt-5 px-4 py-2 text-sm font-medium rounded-lg hover:bg-gray-100 dark:hover:bg-[#1A2128]">
               Close

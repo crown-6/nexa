@@ -3,6 +3,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { parseWallpaper, clampBrightness } from './wallpaper-utils'
+import { BIO_MAX_CHARS, bioLength } from './settings/profile/bio'
 
 export async function startConversation(otherUserId: string) {
   const supabase = await createClient()
@@ -452,4 +453,80 @@ export async function discardVoiceMessage(messageId: string): Promise<void> {
     .eq('sender_id', user.id)
 
   if (error) console.error('discardVoiceMessage failed:', error)
+}
+
+export type ProfileField = 'firstName' | 'lastName' | 'username' | 'phone' | 'bio'
+export type ProfileFormState = { error: string, field: ProfileField | null } | { saved: true } | null
+
+// Saves the profile edit form. On failure it names the one field at fault
+// so the form can flag just that field and keep everything else as typed.
+export async function updateProfile(_prev: ProfileFormState, formData: FormData): Promise<ProfileFormState> {
+  const firstName = String(formData.get('firstName') ?? '').trim()
+  const lastName = String(formData.get('lastName') ?? '').trim()
+  const username = String(formData.get('username') ?? '').trim().toLowerCase()
+  const phone = String(formData.get('phone') ?? '').trim()
+  const bio = String(formData.get('bio') ?? '').trim()
+
+  if (!firstName) return { error: 'Please enter your first name.', field: 'firstName' }
+  if (!lastName) return { error: 'Please enter your last name.', field: 'lastName' }
+  if (!/^[a-z0-9_]{3,20}$/.test(username)) {
+    return { error: 'That username does not meet the requirements.', field: 'username' }
+  }
+  if (phone && !/^\+?[0-9 ()-]{7,20}$/.test(phone)) {
+    return { error: 'Enter a phone number using digits, spaces, brackets or dashes.', field: 'phone' }
+  }
+  if (bioLength(bio) > BIO_MAX_CHARS) {
+    return { error: `Your bio can be at most ${BIO_MAX_CHARS} characters.`, field: 'bio' }
+  }
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.', field: null }
+
+  const { error } = await supabase
+    .from('profiles')
+    .update({
+      first_name: firstName,
+      last_name: lastName,
+      display_name: `${firstName} ${lastName}`,
+      username,
+      phone: phone || null,
+      bio: bio || null,
+    })
+    .eq('id', user.id)
+
+  if (error) {
+    console.error('updateProfile failed:', error)
+    // 23505: unique violation (username). 23514: check constraint.
+    if (error.code === '23505') return { error: 'That username is already taken.', field: 'username' }
+    if (error.code === '23514') {
+      const m = error.message.toLowerCase()
+      if (m.includes('bio')) return { error: `Your bio can be at most ${BIO_MAX_CHARS} characters.`, field: 'bio' }
+      if (m.includes('username')) return { error: 'That username does not meet the requirements.', field: 'username' }
+    }
+    return { error: 'Could not save your profile. Please try again.', field: null }
+  }
+
+  return { saved: true }
+}
+
+// Privacy switches save the moment they are flipped.
+export async function setProfileVisibility(
+  setting: 'phone_visible' | 'bio_visible',
+  visible: boolean
+): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  const { error } = await supabase
+    .from('profiles')
+    .update(setting === 'phone_visible' ? { phone_visible: visible } : { bio_visible: visible })
+    .eq('id', user.id)
+
+  if (error) {
+    console.error('setProfileVisibility failed:', error)
+    return { error: 'Could not save that setting. Please try again.' }
+  }
+  return {}
 }

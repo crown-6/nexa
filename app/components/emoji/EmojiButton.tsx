@@ -12,9 +12,11 @@ const EmojiPickerPanel = dynamic(() => import('./EmojiPickerPanel'), {
 // A smiley button that opens the emoji picker above it, or as a bottom
 // sheet on narrow screens. It stays open across picks; clicking the button
 // again, clicking outside, or pressing Escape closes it.
-export default function EmojiButton({ onSelect, className = '' }: {
+export default function EmojiButton({ onSelect, className = '', align = 'left' }: {
   onSelect: (emoji: string) => void
   className?: string
+  // Which edge of the button the popover lines up with.
+  align?: 'left' | 'right'
 }) {
   const [open, setOpen] = useState(false)
   const narrow = useMediaQuery('(max-width: 639px)')
@@ -64,7 +66,7 @@ export default function EmojiButton({ onSelect, className = '' }: {
           <EmojiPickerPanel onSelect={onSelect} width="100%" height="100%" />
         </div>
       ) : (
-        <div className="absolute bottom-full left-0 mb-2 z-40 w-[350px] h-[400px] shadow-xl rounded-lg">
+        <div className={`absolute bottom-full ${align === 'right' ? 'right-0' : 'left-0'} mb-2 z-40 w-[350px] h-[400px] shadow-xl rounded-lg`}>
           <EmojiPickerPanel onSelect={onSelect} width={350} height={400} />
         </div>
       ))}

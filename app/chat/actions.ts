@@ -88,23 +88,37 @@ export async function markRead(conversationId: string) {
 export async function sendAttachment(
   conversationId: string,
   kind: 'image' | 'video' | 'audio' | 'document',
-  fileMetadata: { storage_path: string; original_name: string; size_bytes: number; mime_type: string }
+  fileMetadata: {
+    storage_path: string
+    original_name: string
+    size_bytes: number
+    mime_type: string
+    width?: number
+    height?: number
+    duration_seconds?: number
+  },
+  caption = ''
 ) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('Unauthorized')
+
+  const body = caption.trim()
 
   const { data: message, error: msgError } = await supabase
     .from('messages')
     .insert({
       conversation_id: conversationId,
       sender_id: user.id,
-      body: '',
+      body,
     })
     .select('id')
     .single()
 
-  if (msgError) throw new Error(msgError.message)
+  if (msgError) {
+    await supabase.storage.from('attachments').remove([fileMetadata.storage_path])
+    throw new Error(msgError.message)
+  }
 
   const { error: attError } = await supabase
     .from('message_attachments')
@@ -112,11 +126,24 @@ export async function sendAttachment(
       message_id: message.id,
       conversation_id: conversationId,
       kind,
-      ...fileMetadata,
+      storage_path: fileMetadata.storage_path,
+      original_name: fileMetadata.original_name,
+      size_bytes: fileMetadata.size_bytes,
+      mime_type: fileMetadata.mime_type,
+      width: fileMetadata.width ? Math.round(fileMetadata.width) : null,
+      height: fileMetadata.height ? Math.round(fileMetadata.height) : null,
+      duration_seconds: fileMetadata.duration_seconds ?? null,
     })
 
   if (attError) {
-    await supabase.from('messages').delete().eq('id', message.id)
+    // Only empty messages may be hard deleted, so a captioned one is
+    // marked deleted instead and drops out of every query that skips them.
+    if (body) {
+      await supabase.from('messages').update({ deleted_at: new Date().toISOString() }).eq('id', message.id)
+    } else {
+      await supabase.from('messages').delete().eq('id', message.id)
+    }
+    await supabase.storage.from('attachments').remove([fileMetadata.storage_path])
     throw new Error(attError.message)
   }
 }

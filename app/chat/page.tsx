@@ -54,6 +54,7 @@ export default async function ChatListPage() {
       .from('messages')
       .select('conversation_id, body, message_attachments(kind)')
       .eq('conversation_id', id)
+      .is('deleted_at', null)
       .order('created_at', { ascending: false })
       .limit(1)
       .single()
@@ -69,7 +70,7 @@ export default async function ChatListPage() {
       const lastMsg = lastMessages.find((m: any) => m.conversation_id === o.conversation_id)
       
       let previewText = lastMsg?.body || ''
-      if (lastMsg?.message_attachments && lastMsg.message_attachments.length > 0) {
+      if (!previewText && lastMsg?.message_attachments && lastMsg.message_attachments.length > 0) {
         const kind = lastMsg.message_attachments[0].kind
         previewText = kind === 'image' ? 'Photo' 
                     : kind === 'video' ? 'Video'

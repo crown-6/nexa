@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { sendMessage, markRead, markDelivered, sendAttachment, editMessage } from '@/app/chat/actions'
+import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttachment } from './attachment-preview'
 
 interface Attachment {
   id: string
@@ -31,8 +32,8 @@ interface Message {
 
 interface PendingAttachment {
   id: string
-  file: File
-  kind: 'image' | 'video' | 'audio' | 'document'
+  name: string
+  kind: AttachmentKind
   progress: number
   error?: string
 }
@@ -56,42 +57,101 @@ function DoubleCheck({ className }: { className?: string }) {
   )
 }
 
-function AttachmentRenderer({ attachment, supabase }: { attachment: Attachment, supabase: ReturnType<typeof createClient> }) {
+function useSignedUrl(storagePath: string, supabase: ReturnType<typeof createClient>) {
   const [url, setUrl] = useState<string | null>(null)
-  
+
   useEffect(() => {
-    supabase.storage.from('attachments').createSignedUrl(attachment.storage_path, 3600).then(({ data }) => {
+    supabase.storage.from('attachments').createSignedUrl(storagePath, 3600).then(({ data }) => {
       if (data?.signedUrl) setUrl(data.signedUrl)
     })
-  }, [attachment, supabase])
-  
-  if (!url) return <div className="w-48 h-24 bg-black/5 dark:bg-white/5 animate-pulse rounded flex items-center justify-center text-sm">Loading...</div>
+  }, [storagePath, supabase])
+
+  return url
+}
+
+// Images and videos are the bubble themselves: no padding, no border, and
+// the time sits over the bottom of the media.
+function MediaAttachment({ attachment, supabase, meta }: {
+  attachment: Attachment
+  supabase: ReturnType<typeof createClient>
+  meta: React.ReactNode
+}) {
+  const url = useSignedUrl(attachment.storage_path, supabase)
+  const [playing, setPlaying] = useState(false)
+  const videoRef = useRef<HTMLVideoElement>(null)
+
+  const aspectRatio = attachment.width && attachment.height
+    ? `${attachment.width} / ${attachment.height}`
+    : undefined
+
+  const overlay = (
+    <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/50 to-transparent pointer-events-none flex items-end justify-end px-2 pb-1.5">
+      {meta}
+    </div>
+  )
+
+  if (!url) {
+    return <div className="w-full bg-black/10 dark:bg-white/10 animate-pulse" style={{ aspectRatio: aspectRatio ?? '4 / 3' }} />
+  }
 
   if (attachment.kind === 'image') {
     return (
-      <a href={url} target="_blank" rel="noreferrer" className="block">
-        <img src={url} alt={attachment.original_name} className="max-w-[280px] rounded object-contain bg-black/5 dark:bg-white/5" />
+      <a href={url} target="_blank" rel="noreferrer" className="relative block">
+        <img src={url} alt={attachment.original_name} className="block w-full h-auto" style={{ aspectRatio }} />
+        {overlay}
       </a>
     )
   }
-  if (attachment.kind === 'video') {
-    return (
-      <video src={url} controls className="max-w-[280px] rounded bg-black/10 dark:bg-white/10" />
-    )
-  }
-  if (attachment.kind === 'audio') {
-    return (
-      <audio src={url} controls className="max-w-full" />
-    )
-  }
-  
-  // document
+
   return (
-    <a href={url} download={attachment.original_name} target="_blank" rel="noreferrer" className="flex items-center space-x-3 p-3 bg-white/50 dark:bg-black/20 rounded border border-black/5 dark:border-white/5 hover:bg-white/70 dark:hover:bg-black/30 transition-colors">
+    <div className="relative">
+      <video
+        ref={videoRef}
+        src={`${url}#t=0.1`}
+        controls={playing}
+        playsInline
+        preload="metadata"
+        className="block w-full h-auto bg-black"
+        style={{ aspectRatio }}
+        onPlay={() => setPlaying(true)}
+      />
+      {!playing && (
+        <>
+          <button
+            type="button"
+            aria-label="Play video"
+            onClick={() => {
+              setPlaying(true)
+              videoRef.current?.play()
+            }}
+            className="absolute inset-0 flex items-center justify-center"
+          >
+            <span className="w-14 h-14 rounded-full bg-black/50 flex items-center justify-center">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="white"><path d="M8 5v14l11-7z" /></svg>
+            </span>
+          </button>
+          {overlay}
+        </>
+      )}
+    </div>
+  )
+}
+
+function FileAttachment({ attachment, supabase }: { attachment: Attachment, supabase: ReturnType<typeof createClient> }) {
+  const url = useSignedUrl(attachment.storage_path, supabase)
+
+  if (!url) return <div className="w-48 h-12 bg-black/10 dark:bg-white/10 animate-pulse rounded-lg" />
+
+  if (attachment.kind === 'audio') {
+    return <audio src={url} controls className="w-64 max-w-full dark:[color-scheme:dark]" />
+  }
+
+  return (
+    <a href={url} download={attachment.original_name} target="_blank" rel="noreferrer" className="flex items-center space-x-3 p-3 rounded-lg bg-black/10 dark:bg-black/20 hover:bg-black/15 dark:hover:bg-black/30 transition-colors">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0 opacity-70"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
       <div className="flex flex-col min-w-0">
         <span className="text-sm font-medium truncate">{attachment.original_name}</span>
-        <span className="text-xs opacity-70">{(attachment.size_bytes / 1024).toFixed(1)} KB</span>
+        <span className="text-xs opacity-70">{formatSize(attachment.size_bytes)}</span>
       </div>
     </a>
   )
@@ -129,6 +189,7 @@ export default function Thread({
   const [body, setBody] = useState('')
   const [pendingUploads, setPendingUploads] = useState<PendingAttachment[]>([])
   const [showAttachMenu, setShowAttachMenu] = useState(false)
+  const [previewFile, setPreviewFile] = useState<{ file: File, kind: AttachmentKind } | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   
   const [otherDeliveredAt, setOtherDeliveredAt] = useState<string | null>(initialOtherDeliveredAt)
@@ -288,7 +349,11 @@ export default function Thread({
               }
             }
           } else if (payload.eventType === 'UPDATE') {
-            setMessages(prev => prev.map(msg => msg.id === payload.new.id ? { ...msg, body: payload.new.body, edited_at: payload.new.edited_at } : msg))
+            if (payload.new.deleted_at) {
+              setMessages(prev => prev.filter(msg => msg.id !== payload.new.id))
+            } else {
+              setMessages(prev => prev.map(msg => msg.id === payload.new.id ? { ...msg, body: payload.new.body, edited_at: payload.new.edited_at } : msg))
+            }
           }
         })
       .subscribe((status) => console.log(`messages:${conversationId} channel:`, status))
@@ -317,6 +382,7 @@ export default function Thread({
           event: 'INSERT',
           schema: 'public',
           table: 'message_attachments',
+          filter: `conversation_id=eq.${conversationId}`
         },
         (payload) => {
           setMessages(prev => prev.map(msg => 
@@ -347,18 +413,16 @@ export default function Thread({
     await sendMessage(conversationId, text)
   }
 
-  const handleFileUpload = async (file: File, kind: 'image' | 'video' | 'audio' | 'document') => {
-    setShowAttachMenu(false)
-    
-    if (file.size > 25 * 1024 * 1024) {
+  const uploadAttachment = async (prepared: PreparedAttachment, kind: AttachmentKind) => {
+    if (prepared.blob.size > 25 * 1024 * 1024) {
       alert('File must be smaller than 25MB')
       return
     }
 
     const uploadId = crypto.randomUUID()
-    const path = `${conversationId}/${uploadId}-${file.name}`
+    const path = `${conversationId}/${uploadId}-${prepared.name}`
     
-    setPendingUploads(prev => [...prev, { id: uploadId, file, kind, progress: 0 }])
+    setPendingUploads(prev => [...prev, { id: uploadId, name: prepared.name, kind, progress: 0 }])
 
     let simulatedProgress = 0
     const interval = setInterval(() => {
@@ -368,7 +432,9 @@ export default function Thread({
       }
     }, 100)
 
-    const { error } = await supabase.storage.from('attachments').upload(path, file)
+    const { error } = await supabase.storage.from('attachments').upload(path, prepared.blob, {
+      contentType: prepared.mimeType,
+    })
     clearInterval(interval)
 
     if (error) {
@@ -381,33 +447,48 @@ export default function Thread({
     try {
       await sendAttachment(conversationId, kind, {
         storage_path: path,
-        original_name: file.name,
-        size_bytes: file.size,
-        mime_type: file.type
-      })
+        original_name: prepared.name,
+        size_bytes: prepared.blob.size,
+        mime_type: prepared.mimeType,
+        width: prepared.width,
+        height: prepared.height,
+        duration_seconds: prepared.durationSeconds,
+      }, prepared.caption)
       setPendingUploads(prev => prev.filter(p => p.id !== uploadId))
     } catch (err: any) {
       setPendingUploads(prev => prev.map(p => p.id === uploadId ? { ...p, error: err.message } : p))
     }
   }
 
+  // Choosing a file opens the preview sheet; nothing uploads until Send.
+  const openPreview = (file: File, kind: AttachmentKind) => {
+    setShowAttachMenu(false)
+
+    if (file.size > 25 * 1024 * 1024) {
+      alert('File must be smaller than 25MB')
+      return
+    }
+
+    setPreviewFile({ file, kind })
+  }
+
   const handleMediaSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
     const kind = file.type.startsWith('video/') ? 'video' : 'image'
-    handleFileUpload(file, kind)
+    openPreview(file, kind)
     e.target.value = ''
   }
   
   const handleAudioSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (file) handleFileUpload(file, 'audio')
+    if (file) openPreview(file, 'audio')
     e.target.value = ''
   }
 
   const handleDocSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (file) handleFileUpload(file, 'document')
+    if (file) openPreview(file, 'document')
     e.target.value = ''
   }
 
@@ -448,17 +529,53 @@ export default function Thread({
           const isEditing = editingMessageId === msg.id
           
           let ticks = null
+          let overlayTicks = null
           if (isOwn) {
             const readTime = otherReadAt ? new Date(otherReadAt).getTime() : 0
             const deliveredTime = otherDeliveredAt ? new Date(otherDeliveredAt).getTime() : 0
 
             if (readTime >= msgTimeMs) {
               ticks = <DoubleCheck className="text-[#4FC3F7]" />
+              overlayTicks = ticks
             } else if (deliveredTime >= msgTimeMs) {
               ticks = <DoubleCheck className="text-gray-400 dark:text-gray-300" />
+              overlayTicks = <DoubleCheck className="text-white/90" />
             } else {
               ticks = <SingleCheck className="text-gray-400 dark:text-gray-300" />
+              overlayTicks = <SingleCheck className="text-white/90" />
             }
+          }
+
+          const timeLabel = new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          const mediaAttachments = (msg.message_attachments || []).filter(att => att.kind === 'image' || att.kind === 'video')
+          const fileAttachments = (msg.message_attachments || []).filter(att => att.kind === 'audio' || att.kind === 'document')
+
+          if (mediaAttachments.length > 0) {
+            const meta = (
+              <span className="flex items-center space-x-1 text-[11px] font-medium text-white">
+                <span>{timeLabel}</span>
+                {overlayTicks}
+              </span>
+            )
+            return (
+              <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex ${isOwn ? 'justify-end' : 'justify-start'}`}>
+                <div
+                  className={`overflow-hidden rounded-2xl ${
+                    msg.body
+                      ? isOwn
+                        ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
+                        : 'bg-white dark:bg-[#0B0F14] text-[#0B0F14] dark:text-[#F6F7F5]'
+                      : ''
+                  }`}
+                  style={{ width: '100%', maxWidth: 'min(280px, 70%)' }}
+                >
+                  {mediaAttachments.map(att => (
+                    <MediaAttachment key={att.id} attachment={att} supabase={supabase} meta={meta} />
+                  ))}
+                  {msg.body && <p className="px-3 py-2 break-words whitespace-pre-wrap text-[15px] leading-relaxed">{msg.body}</p>}
+                </div>
+              </div>
+            )
           }
 
           return (
@@ -513,10 +630,10 @@ export default function Thread({
                     </div>
                   ) : (
                     <>
-                      {hasAttachments && (
+                      {fileAttachments.length > 0 && (
                         <div className={`flex flex-col space-y-2 ${msg.body ? 'mb-2' : ''}`}>
-                          {msg.message_attachments!.map(att => (
-                            <AttachmentRenderer key={att.id} attachment={att} supabase={supabase} />
+                          {fileAttachments.map(att => (
+                            <FileAttachment key={att.id} attachment={att} supabase={supabase} />
                           ))}
                         </div>
                       )}
@@ -557,7 +674,7 @@ export default function Thread({
               <div className="flex items-center mt-1 mx-1 space-x-1">
                 {msg.edited_at && <span className="text-[10px] text-gray-400 font-medium uppercase mr-1">Edited</span>}
                 <span className="text-xs text-gray-500">
-                  {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  {timeLabel}
                 </span>
                 {isOwn && ticks && <span className="ml-1">{ticks}</span>}
               </div>
@@ -569,7 +686,7 @@ export default function Thread({
            <div key={upload.id} data-date="Today" className="flex flex-col items-end">
               <div className="max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] opacity-70">
                 <div className="flex items-center space-x-2 text-sm">
-                  <span className="truncate max-w-[200px]">Uploading {upload.file.name}...</span>
+                  <span className="truncate max-w-[200px]">Uploading {upload.name}...</span>
                   {upload.error ? (
                     <span className="text-red-300 font-bold whitespace-nowrap">Failed</span>
                   ) : (
@@ -634,6 +751,19 @@ export default function Thread({
           </button>
         </form>
       </div>
+
+      {previewFile && (
+        <AttachmentPreview
+          file={previewFile.file}
+          kind={previewFile.kind}
+          onCancel={() => setPreviewFile(null)}
+          onSend={prepared => {
+            const kind = previewFile.kind
+            setPreviewFile(null)
+            uploadAttachment(prepared, kind)
+          }}
+        />
+      )}
     </div>
   )
 }

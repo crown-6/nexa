@@ -39,6 +39,26 @@ export async function sendMessage(conversationId: string, body: string) {
   }
 }
 
+export async function editMessage(messageId: string, newText: string) {
+  const trimmed = newText.trim()
+  if (!trimmed) throw new Error('Message cannot be empty')
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  
+  if (!user) throw new Error('Unauthorized')
+
+  const { error } = await supabase
+    .from('messages')
+    .update({ body: trimmed })
+    .eq('id', messageId)
+    .eq('sender_id', user.id)
+
+  if (error) {
+    throw new Error(error.message)
+  }
+}
+
 export async function markDelivered(conversationId: string) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()

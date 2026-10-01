@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { sendMessage, markRead, markDelivered, sendAttachment } from '@/app/chat/actions'
+import { sendMessage, markRead, markDelivered, sendAttachment, editMessage } from '@/app/chat/actions'
 
 interface Attachment {
   id: string
@@ -25,6 +25,7 @@ interface Message {
   sender_id: string
   body: string
   created_at: string
+  edited_at?: string | null
   message_attachments?: Attachment[]
 }
 
@@ -35,6 +36,8 @@ interface PendingAttachment {
   progress: number
   error?: string
 }
+
+const EDIT_TIME_LIMIT_MS = 15 * 60 * 1000
 
 function SingleCheck({ className }: { className?: string }) {
   return (
@@ -140,6 +143,12 @@ export default function Thread({
   const scrollRafRef = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
+  const [editingText, setEditingText] = useState('')
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const longPressTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+
   const supabaseRef = useRef(createClient())
   const supabase = supabaseRef.current
 
@@ -235,24 +244,51 @@ export default function Thread({
     return () => window.removeEventListener('focus', onFocus)
   }, [conversationId])
 
+  const saveEdit = async (msg: Message) => {
+    const trimmed = editingText.trim()
+    if (!trimmed || trimmed === msg.body) {
+      setEditingMessageId(null)
+      return
+    }
+    
+    setIsSavingEdit(true)
+    try {
+      // Optimistic update
+      setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, body: trimmed, edited_at: new Date().toISOString() } : m))
+      setEditingMessageId(null)
+      
+      await editMessage(msg.id, trimmed)
+    } catch (err: any) {
+      console.error(err)
+      alert(err.message || 'Failed to edit message')
+      // Revert optimistic update by triggering a refresh or just letting realtime fix it
+    } finally {
+      setIsSavingEdit(false)
+    }
+  }
+
   useEffect(() => {
     const msgChannel = supabase
       .channel(`messages:${conversationId}`)
       .on('postgres_changes',
         {
-          event: 'INSERT',
+          event: '*',
           schema: 'public',
           table: 'messages',
           filter: `conversation_id=eq.${conversationId}`
         },
         (payload) => {
-          setMessages(prev => [...prev, payload.new as Message])
-          if (payload.new.sender_id !== currentUserId) {
-            if (document.hasFocus()) {
-              markRead(conversationId)
-            } else {
-              markDelivered(conversationId)
+          if (payload.eventType === 'INSERT') {
+            setMessages(prev => [...prev, payload.new as Message])
+            if (payload.new.sender_id !== currentUserId) {
+              if (document.hasFocus()) {
+                markRead(conversationId)
+              } else {
+                markDelivered(conversationId)
+              }
             }
+          } else if (payload.eventType === 'UPDATE') {
+            setMessages(prev => prev.map(msg => msg.id === payload.new.id ? { ...msg, body: payload.new.body, edited_at: payload.new.edited_at } : msg))
           }
         })
       .subscribe((status) => console.log(`messages:${conversationId} channel:`, status))
@@ -406,43 +442,120 @@ export default function Thread({
 
           const msg = item as Message
           const isOwn = msg.sender_id === currentUserId
+          const msgTimeMs = new Date(msg.created_at).getTime()
+          const hasAttachments = msg.message_attachments && msg.message_attachments.length > 0
+          const canEdit = isOwn && !hasAttachments && (now.getTime() - msgTimeMs < EDIT_TIME_LIMIT_MS)
+          const isEditing = editingMessageId === msg.id
           
           let ticks = null
           if (isOwn) {
-            const msgTime = new Date(msg.created_at).getTime()
             const readTime = otherReadAt ? new Date(otherReadAt).getTime() : 0
             const deliveredTime = otherDeliveredAt ? new Date(otherDeliveredAt).getTime() : 0
 
-            if (readTime >= msgTime) {
+            if (readTime >= msgTimeMs) {
               ticks = <DoubleCheck className="text-[#4FC3F7]" />
-            } else if (deliveredTime >= msgTime) {
+            } else if (deliveredTime >= msgTimeMs) {
               ticks = <DoubleCheck className="text-gray-400 dark:text-gray-300" />
             } else {
               ticks = <SingleCheck className="text-gray-400 dark:text-gray-300" />
             }
           }
 
-          const hasAttachments = msg.message_attachments && msg.message_attachments.length > 0
-
           return (
-            <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
-              <div
-                className={`max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl ${
-                  isOwn
-                    ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
-                    : 'bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 text-[#0B0F14] dark:text-[#F6F7F5]'
-                }`}
-              >
-                {hasAttachments && (
-                  <div className={`flex flex-col space-y-2 ${msg.body ? 'mb-2' : ''}`}>
-                    {msg.message_attachments!.map(att => (
-                      <AttachmentRenderer key={att.id} attachment={att} supabase={supabase} />
-                    ))}
+            <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex flex-col group ${isOwn ? 'items-end' : 'items-start'}`}>
+              <div className={`flex items-end ${isOwn ? 'flex-row-reverse space-x-reverse space-x-2' : 'space-x-2'} max-w-full`}>
+                <div
+                  className={`max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl ${
+                    isOwn
+                      ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
+                      : 'bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 text-[#0B0F14] dark:text-[#F6F7F5]'
+                  }`}
+                  onTouchStart={() => {
+                    if (canEdit && !isEditing) {
+                      longPressTimeoutRef.current = setTimeout(() => {
+                        setOpenMenuId(msg.id)
+                      }, 500)
+                    }
+                  }}
+                  onTouchEnd={() => {
+                    if (longPressTimeoutRef.current) clearTimeout(longPressTimeoutRef.current)
+                  }}
+                  onTouchMove={() => {
+                    if (longPressTimeoutRef.current) clearTimeout(longPressTimeoutRef.current)
+                  }}
+                >
+                  {isEditing ? (
+                    <div className="flex flex-col space-y-2 min-w-[200px] w-full max-w-[calc(100vw-80px)]">
+                      <textarea
+                        value={editingText}
+                        onChange={e => setEditingText(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Escape') setEditingMessageId(null)
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault()
+                            saveEdit(msg)
+                          }
+                        }}
+                        disabled={isSavingEdit}
+                        className="bg-black/10 dark:bg-black/20 text-inherit p-2 rounded resize-none outline-none w-full text-[15px]"
+                        rows={3}
+                        autoFocus
+                        onFocus={(e) => {
+                          const val = e.target.value
+                          e.target.value = ''
+                          e.target.value = val
+                        }}
+                      />
+                      <div className="flex justify-end space-x-2 text-xs">
+                        <button onClick={() => setEditingMessageId(null)} disabled={isSavingEdit} className="px-2 py-1 bg-black/10 hover:bg-black/20 rounded">Cancel</button>
+                        <button onClick={() => saveEdit(msg)} disabled={isSavingEdit || !editingText.trim() || editingText === msg.body} className="px-2 py-1 bg-white/20 hover:bg-white/30 rounded font-bold disabled:opacity-50 transition-opacity">Save</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {hasAttachments && (
+                        <div className={`flex flex-col space-y-2 ${msg.body ? 'mb-2' : ''}`}>
+                          {msg.message_attachments!.map(att => (
+                            <AttachmentRenderer key={att.id} attachment={att} supabase={supabase} />
+                          ))}
+                        </div>
+                      )}
+                      {msg.body && <p className="break-words whitespace-pre-wrap text-[15px] leading-relaxed">{msg.body}</p>}
+                    </>
+                  )}
+                </div>
+
+                {canEdit && !isEditing && (
+                  <div className="relative opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0 self-center hidden md:block">
+                    <button
+                      onClick={() => setOpenMenuId(openMenuId === msg.id ? null : msg.id)}
+                      className="p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-[#1A2128] text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                    >
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                    </button>
+                    {openMenuId === msg.id && (
+                      <>
+                        <div className="fixed inset-0 z-30" onClick={() => setOpenMenuId(null)} />
+                        <div className="absolute top-full mt-1 bg-white dark:bg-[#141A20] shadow-lg rounded-lg border border-gray-200 dark:border-gray-800 z-40 py-1 min-w-[100px] flex flex-col" style={{ right: isOwn ? 0 : 'auto', left: isOwn ? 'auto' : 0 }}>
+                          <button
+                            onClick={() => {
+                              setEditingMessageId(msg.id)
+                              setEditingText(msg.body)
+                              setOpenMenuId(null)
+                            }}
+                            className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
+                          >
+                            Edit
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
-                {msg.body && <p className="break-words whitespace-pre-wrap text-[15px] leading-relaxed">{msg.body}</p>}
               </div>
+
               <div className="flex items-center mt-1 mx-1 space-x-1">
+                {msg.edited_at && <span className="text-[10px] text-gray-400 font-medium uppercase mr-1">Edited</span>}
                 <span className="text-xs text-gray-500">
                   {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>

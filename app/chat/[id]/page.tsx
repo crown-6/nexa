@@ -14,7 +14,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
 
   const { data: members } = await supabase
     .from('conversation_members')
-    .select('user_id, last_delivered_at, last_read_at, cleared_before')
+    .select('user_id, last_delivered_at, last_read_at, cleared_before, wallpaper, wallpaper_brightness')
     .eq('conversation_id', id)
 
   if (!members || !members.some(m => m.user_id === user.id)) {
@@ -53,6 +53,15 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
 
   const messages = (rawMessages || []).reverse()
 
+  // This chat's wallpaper first, then the profile default, then the plain background.
+  const { data: myProfile } = await supabase
+    .from('profiles')
+    .select('wallpaper, wallpaper_brightness')
+    .eq('id', user.id)
+    .single()
+  const wallpaper: string | null = me?.wallpaper ?? myProfile?.wallpaper ?? null
+  const wallpaperBrightness: number | null = me?.wallpaper_brightness ?? myProfile?.wallpaper_brightness ?? null
+
   return (
     <div className="flex flex-col h-full absolute inset-0 bg-white dark:bg-[#0B0F14]">
       <header className="flex items-center p-4 border-b border-gray-200 dark:border-gray-800 flex-shrink-0">
@@ -77,6 +86,8 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         initialOtherDeliveredAt={otherMember?.last_delivered_at || null}
         initialOtherReadAt={otherMember?.last_read_at || null}
         blockedUserId={isBlocked ? otherMember?.user_id ?? null : null}
+        wallpaper={wallpaper}
+        wallpaperBrightness={wallpaperBrightness}
       />
     </div>
   )

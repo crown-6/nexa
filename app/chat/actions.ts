@@ -2,6 +2,7 @@
 
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
+import { parseWallpaper, clampBrightness } from './wallpaper-utils'
 
 export async function startConversation(otherUserId: string) {
   const supabase = await createClient()
@@ -295,5 +296,57 @@ export async function deleteForEveryone(messageId: string): Promise<{ error?: st
     if (rowsError) console.error('Removing attachment rows failed:', rowsError)
   }
 
+  return {}
+}
+
+export async function setWallpaper({
+  value,
+  brightness,
+  conversationId,
+}: {
+  value: string | null
+  brightness: number
+  conversationId?: string | null
+}): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  const parsed = parseWallpaper(value)
+  if (value !== null && !parsed) return { error: 'That wallpaper is not valid.' }
+  if (parsed?.type === 'custom' && !parsed.path.startsWith(`${user.id}/`)) {
+    return { error: 'That wallpaper is not valid.' }
+  }
+  if (!Number.isFinite(brightness)) return { error: 'That brightness is not valid.' }
+  const level = clampBrightness(brightness)
+
+  if (conversationId) {
+    // Clearing a chat's override clears its brightness too, so the chat
+    // falls back to the profile default for both.
+    const { data, error } = await supabase
+      .from('conversation_members')
+      .update(value === null
+        ? { wallpaper: null, wallpaper_brightness: null }
+        : { wallpaper: value, wallpaper_brightness: level })
+      .eq('conversation_id', conversationId)
+      .eq('user_id', user.id)
+      .select('user_id')
+
+    if (error || !data || data.length === 0) {
+      if (error) console.error('setWallpaper failed:', error)
+      return { error: 'Could not save the wallpaper for this chat. Please try again.' }
+    }
+    return {}
+  }
+
+  const { error } = await supabase
+    .from('profiles')
+    .update({ wallpaper: value, wallpaper_brightness: level })
+    .eq('id', user.id)
+
+  if (error) {
+    console.error('setWallpaper failed:', error)
+    return { error: 'Could not save your wallpaper. Please try again.' }
+  }
   return {}
 }

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser, deleteForMe, deleteForEveryone } from '@/app/chat/actions'
 import { ReportDialog, DeleteMessageDialog } from './dialogs'
+import WallpaperLayer from '@/app/chat/wallpaper-layer'
 import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttachment } from './attachment-preview'
 
 interface Attachment {
@@ -182,6 +183,8 @@ export default function Thread({
   initialOtherDeliveredAt,
   initialOtherReadAt,
   blockedUserId,
+  wallpaper,
+  wallpaperBrightness,
 }: {
   conversationId: string
   initialMessages: Message[]
@@ -189,6 +192,8 @@ export default function Thread({
   initialOtherDeliveredAt: string | null
   initialOtherReadAt: string | null
   blockedUserId: string | null
+  wallpaper: string | null
+  wallpaperBrightness: number | null
 }) {
   const router = useRouter()
   const [messages, setMessages] = useState<Message[]>(initialMessages)
@@ -538,6 +543,8 @@ export default function Thread({
 
   return (
     <div className="flex flex-col flex-1 overflow-hidden bg-[#F6F7F5] dark:bg-[#0E1318] relative">
+      {/* Sits behind the scrolling list, so it stays put while messages scroll. */}
+      <WallpaperLayer value={wallpaper} brightness={wallpaperBrightness} />
       <div 
         className={`absolute top-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none transition-opacity duration-300 ${
           isScrolling && floatingDate ? 'opacity-100' : 'opacity-0'
@@ -548,7 +555,7 @@ export default function Thread({
         </span>
       </div>
       <div 
-        className="flex-1 overflow-y-auto p-4 space-y-4"
+        className="relative flex-1 overflow-y-auto p-4 space-y-4"
         ref={listRef}
         onScroll={handleScroll}
         onTouchStart={handleUserInteraction}
@@ -796,7 +803,7 @@ export default function Thread({
         <div ref={bottomRef} />
       </div>
 
-      <div className="p-4 bg-white dark:bg-[#0B0F14] border-t border-gray-200 dark:border-gray-800 flex-shrink-0">
+      <div className="relative p-4 bg-white dark:bg-[#0B0F14] border-t border-gray-200 dark:border-gray-800 flex-shrink-0">
         {blockedUserId ? (
           <div className="flex items-center justify-between space-x-3 max-w-4xl mx-auto">
             <p className="text-sm text-gray-600 dark:text-gray-400">You blocked this person. Unblock to send messages.</p>

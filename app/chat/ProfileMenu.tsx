@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import Avatar from '@/app/components/Avatar'
 import { createClient } from '@/lib/supabase/client'
 import { updateAvatarUrl } from './actions'
@@ -16,6 +17,7 @@ export default function ProfileMenu({
   initialDisplayName: string | null
   initialAvatarUrl: string | null
 }) {
+  const pathname = usePathname()
   const [isOpen, setIsOpen] = useState(false)
   const [showBanner, setShowBanner] = useState(false)
   const [avatarUrl, setAvatarUrl] = useState(initialAvatarUrl)
@@ -231,9 +233,16 @@ export default function ProfileMenu({
               )}
 
               <Link
-                href="/chat/settings/blocked"
+                href={`/chat/settings/wallpaper?from=${encodeURIComponent(pathname)}`}
                 onClick={() => setIsOpen(false)}
                 className="block border-t border-gray-100 dark:border-gray-800/50 mt-1 px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#0E1318] text-gray-700 dark:text-gray-300"
+              >
+                Wallpaper
+              </Link>
+              <Link
+                href="/chat/settings/blocked"
+                onClick={() => setIsOpen(false)}
+                className="block px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#0E1318] text-gray-700 dark:text-gray-300"
               >
                 Blocked users
               </Link>

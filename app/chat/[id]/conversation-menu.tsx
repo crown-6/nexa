@@ -60,6 +60,16 @@ export default function ConversationMenu({ conversationId, otherUser, isBlocked 
           <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
           <div className="absolute right-0 top-full mt-1 z-40 min-w-[180px] py-1 flex flex-col bg-white dark:bg-[#141A20] border border-gray-200 dark:border-gray-800 rounded-lg shadow-lg text-gray-700 dark:text-gray-300">
             {otherUser && <button onClick={() => open('profile')} className={itemClass}>View profile</button>}
+            <button
+              onClick={() => {
+                setMenuOpen(false)
+                const from = encodeURIComponent(`/chat/${conversationId}`)
+                router.push(`/chat/settings/wallpaper?conversationId=${conversationId}&from=${from}`)
+              }}
+              className={itemClass}
+            >
+              Wallpaper
+            </button>
             <button onClick={() => open('clear')} className={itemClass}>Clear chat</button>
             {otherUser && !isBlocked && (
               <button onClick={() => open('block')} className={`${itemClass} text-red-600 dark:text-red-400`}>Block</button>

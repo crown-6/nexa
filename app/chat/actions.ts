@@ -19,9 +19,10 @@ export async function startConversation(otherUserId: string) {
   redirect(`/chat/${data}`)
 }
 
-export async function sendMessage(conversationId: string, body: string) {
+export async function sendMessage(conversationId: string, body: string, replyToId?: string | null) {
   const trimmed = body.trim()
   if (!trimmed) return
+  const replyTo = replyToId && /^[0-9a-f-]{36}$/i.test(replyToId) ? replyToId : null
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -34,6 +35,7 @@ export async function sendMessage(conversationId: string, body: string) {
       conversation_id: conversationId,
       sender_id: user.id,
       body: trimmed,
+      reply_to_id: replyTo,
     })
 
   if (error) {

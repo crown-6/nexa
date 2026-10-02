@@ -5,6 +5,7 @@ import Thread from './thread'
 import Avatar from '@/app/components/Avatar'
 import ConversationMenu, { type OtherProfile } from './conversation-menu'
 import { resolveWallpaper } from '@/app/chat/wallpaper-utils'
+import { MESSAGE_SELECT } from './message-query'
 
 export default async function ConversationPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -45,7 +46,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
 
   const { data: rawMessages } = await supabase
     .from('messages')
-    .select('*, message_attachments(*)')
+    .select(MESSAGE_SELECT)
     .eq('conversation_id', id)
     // Your own deleted messages stay as "You deleted this message"; others' are dropped.
     .or(`deleted_at.is.null,sender_id.eq.${user.id}`)
@@ -53,6 +54,21 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
     .limit(50)
 
   const messages = (rawMessages || []).reverse()
+
+  // Messages quoted by replies but not in the loaded page. Read with the same
+  // query, so the read policy decides: no row back means unavailable to you.
+  const loadedIds = new Set(messages.map(m => m.id))
+  const missingParents = [...new Set(messages.map(m => m.reply_to_id).filter((p): p is string => !!p && !loadedIds.has(p)))]
+  const initialQuotes: Record<string, (typeof messages)[number] | null> = {}
+  if (missingParents.length > 0) {
+    const { data: parents } = await supabase
+      .from('messages')
+      .select(MESSAGE_SELECT)
+      .in('id', missingParents)
+    missingParents.forEach(parentId => {
+      initialQuotes[parentId] = parents?.find(p => p.id === parentId) ?? null
+    })
+  }
 
   const { data: myProfile } = await supabase
     .from('profiles')
@@ -94,6 +110,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         wallpaper={wallpaper.value}
         wallpaperBrightness={wallpaper.brightness}
         senderProfiles={senderProfiles}
+        initialQuotes={initialQuotes}
       />
     </div>
   )

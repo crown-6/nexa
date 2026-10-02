@@ -11,6 +11,7 @@ import { insertAtCursor } from '@/app/components/emoji/insertAtCursor'
 import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttachment } from './attachment-preview'
 import { useVoiceRecorder, RecordingBar, MicIcon, formatClock, type VoiceRecording } from './voice-recorder'
 import VoiceNotePlayer from './voice-note'
+import { MESSAGE_SELECT } from './message-query'
 
 interface Attachment {
   id: string
@@ -41,6 +42,7 @@ interface Message {
   created_at: string
   edited_at?: string | null
   deleted_at?: string | null
+  reply_to_id?: string | null
   message_attachments?: Attachment[]
 }
 
@@ -194,6 +196,183 @@ function FileAttachment({ attachment, supabase }: { attachment: Attachment, supa
   )
 }
 
+export type QuoteState =
+  | { status: 'loading' }
+  | { status: 'unavailable' }
+  | { status: 'deleted' }
+  | { status: 'ok', message: Message }
+
+const ATTACHMENT_LABELS: Record<Attachment['kind'], string> = {
+  image: 'Photo',
+  video: 'Video',
+  audio: 'Audio',
+  document: 'Document',
+  voice: 'Voice note',
+}
+
+function QuoteThumb({ attachment, supabase }: { attachment: Attachment, supabase: ReturnType<typeof createClient> }) {
+  const url = useSignedUrl(attachment.storage_path, supabase)
+  const box = 'w-9 h-9 rounded-md flex-shrink-0 object-cover bg-black/10 dark:bg-white/10'
+  if (attachment.kind === 'image' && url) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={url} alt="" className={box} />
+  }
+  if (attachment.kind === 'video' && url) {
+    return <video src={`${url}#t=0.1`} preload="metadata" muted playsInline className={box} />
+  }
+  return null
+}
+
+function QuoteIcon({ kind }: { kind: Attachment['kind'] }) {
+  const common = { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, className: 'flex-shrink-0' }
+  if (kind === 'voice') return <svg {...common}><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M19 10v1a7 7 0 0 1-14 0v-1" /></svg>
+  if (kind === 'audio') return <svg {...common}><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
+  if (kind === 'document') return <svg {...common}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /></svg>
+  if (kind === 'video') return <svg {...common}><polygon points="23 7 16 12 23 17 23 7" /><rect x="1" y="5" width="15" height="14" rx="2" /></svg>
+  return <svg {...common}><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>
+}
+
+// The quoted original, in the composer while replying and inside a reply's
+// bubble. It shows only the parent's own content, never the parent's quote.
+function QuoteBlock({ quote, senderLabel, variant, supabase, onClick, onCancel }: {
+  quote: QuoteState
+  senderLabel: string
+  variant: 'composer' | 'own' | 'other'
+  supabase: ReturnType<typeof createClient>
+  onClick?: () => void
+  onCancel?: () => void
+}) {
+  const onJade = variant === 'own'
+  const tint = onJade ? 'bg-black/15 dark:bg-black/10' : 'bg-black/5 dark:bg-white/5'
+  const bar = onJade ? 'bg-white/80 dark:bg-[#0B0F14]/60' : 'bg-[#0B8A68] dark:bg-[#22C79A]'
+  const nameColour = onJade ? 'text-white dark:text-[#0B0F14]' : 'text-[#0B8A68] dark:text-[#22C79A]'
+  const muted = onJade ? 'opacity-80' : 'text-gray-500 dark:text-gray-400'
+
+  let line: React.ReactNode
+  let thumb: React.ReactNode = null
+  if (quote.status === 'loading') {
+    line = <span className={muted}>Loading...</span>
+  } else if (quote.status === 'unavailable') {
+    line = <span className={`italic ${muted}`}>Message unavailable</span>
+  } else if (quote.status === 'deleted') {
+    line = <span className={`italic ${muted}`}>This message was deleted</span>
+  } else {
+    const attachment = quote.message.message_attachments?.[0]
+    if (attachment) {
+      thumb = <QuoteThumb attachment={attachment} supabase={supabase} />
+      line = (
+        <span className="flex items-center space-x-1 min-w-0">
+          <QuoteIcon kind={attachment.kind} />
+          <span className="truncate">{quote.message.body || ATTACHMENT_LABELS[attachment.kind]}</span>
+        </span>
+      )
+    } else {
+      line = <span className="block truncate">{quote.message.body}</span>
+    }
+  }
+
+  const showName = quote.status === 'ok'
+  const content = (
+    <>
+      <span className={`w-1 self-stretch flex-shrink-0 ${bar}`} />
+      <span className="flex-1 min-w-0 px-2.5 py-1.5 text-left">
+        {showName && <span className={`block text-xs font-semibold truncate ${nameColour}`}>{senderLabel}</span>}
+        <span className="block text-[13px] leading-snug min-w-0">{line}</span>
+      </span>
+      {thumb && <span className="py-1.5 pr-1.5 flex-shrink-0">{thumb}</span>}
+    </>
+  )
+
+  if (variant === 'composer') {
+    return (
+      <div className={`flex items-stretch rounded-2xl overflow-hidden ${tint}`}>
+        {content}
+        <button
+          type="button"
+          aria-label="Cancel reply"
+          // Keep focus in the message input while cancelling.
+          onMouseDown={e => e.preventDefault()}
+          onClick={onCancel}
+          className="px-3 flex-shrink-0 text-gray-500 hover:text-gray-800 dark:hover:text-gray-200"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex items-stretch w-full min-w-[8rem] rounded-2xl overflow-hidden ${tint} hover:brightness-95 dark:hover:brightness-110 transition`}
+    >
+      {content}
+    </button>
+  )
+}
+
+const SWIPE_TRIGGER_PX = 60
+const SWIPE_MAX_PX = 90
+
+// Swipe right on a bubble (touch only) to reply; a short swipe snaps back.
+// touch-action: pan-y keeps vertical scrolling with the browser.
+function SwipeToReply({ enabled, onReply, children }: {
+  enabled: boolean
+  onReply: () => void
+  children: React.ReactNode
+}) {
+  const [dx, setDx] = useState(0)
+  const startRef = useRef<{ x: number, y: number, axis: 'h' | 'v' | null } | null>(null)
+
+  if (!enabled) return <>{children}</>
+
+  return (
+    <div
+      className="relative"
+      style={{ touchAction: 'pan-y' }}
+      onTouchStart={e => {
+        const t = e.touches[0]
+        startRef.current = { x: t.clientX, y: t.clientY, axis: null }
+      }}
+      onTouchMove={e => {
+        const start = startRef.current
+        if (!start) return
+        const t = e.touches[0]
+        const moveX = t.clientX - start.x
+        const moveY = t.clientY - start.y
+        if (start.axis === null && (Math.abs(moveX) > 10 || Math.abs(moveY) > 10)) {
+          start.axis = moveX > 0 && Math.abs(moveX) > Math.abs(moveY) ? 'h' : 'v'
+        }
+        if (start.axis === 'h') setDx(Math.min(SWIPE_MAX_PX, Math.max(0, moveX)))
+      }}
+      onTouchEnd={() => {
+        if (dx >= SWIPE_TRIGGER_PX) onReply()
+        startRef.current = null
+        setDx(0)
+      }}
+      onTouchCancel={() => {
+        startRef.current = null
+        setDx(0)
+      }}
+    >
+      <span
+        aria-hidden
+        className="absolute left-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/10 dark:bg-white/10 flex items-center justify-center text-gray-600 dark:text-gray-300"
+        style={{ opacity: Math.min(1, dx / SWIPE_TRIGGER_PX), transform: `translateY(-50%) scale(${dx >= SWIPE_TRIGGER_PX ? 1.1 : 0.8})` }}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg>
+      </span>
+      <div
+        style={{ transform: `translateX(${dx}px)` }}
+        className={dx === 0 ? 'transition-transform duration-200 ease-out motion-reduce:transition-none' : ''}
+      >
+        {children}
+      </div>
+    </div>
+  )
+}
+
 function getDateLabel(date: Date, now: Date): string {
   const d = new Date(date.getFullYear(), date.getMonth(), date.getDate())
   const n = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -219,6 +398,7 @@ export default function Thread({
   wallpaper,
   wallpaperBrightness,
   senderProfiles,
+  initialQuotes,
 }: {
   conversationId: string
   initialMessages: Message[]
@@ -229,9 +409,17 @@ export default function Thread({
   wallpaper: string | null
   wallpaperBrightness: number | null
   senderProfiles: Record<string, SenderProfile>
+  // Replied-to messages outside the loaded page; null means the read policy
+  // returned nothing, so the original is unavailable to this user.
+  initialQuotes: Record<string, Message | null>
 }) {
   const router = useRouter()
   const [messages, setMessages] = useState<Message[]>(initialMessages)
+  const [quotes, setQuotes] = useState<Record<string, Message | null>>(initialQuotes)
+  const [replyTo, setReplyTo] = useState<Message | null>(null)
+  const [highlightId, setHighlightId] = useState<string | null>(null)
+  const [pendingJumpId, setPendingJumpId] = useState<string | null>(null)
+  const quoteRequestsRef = useRef<Set<string>>(new Set())
   const [body, setBody] = useState('')
   const [pendingUploads, setPendingUploads] = useState<PendingAttachment[]>([])
   const [showAttachMenu, setShowAttachMenu] = useState(false)
@@ -269,6 +457,45 @@ export default function Thread({
 
   const supabaseRef = useRef(createClient())
   const supabase = supabaseRef.current
+
+  const messagesById = useMemo(() => new Map(messages.map(m => [m.id, m])), [messages])
+
+  const resolveQuote = (id: string): QuoteState => {
+    const original = messagesById.get(id) ?? quotes[id]
+    if (original === undefined) return id in quotes ? { status: 'unavailable' } : { status: 'loading' }
+    if (original === null) return { status: 'unavailable' }
+    if (original.deleted_at) return { status: 'deleted' }
+    return { status: 'ok', message: original }
+  }
+
+  const quoteSenderLabel = (quote: QuoteState) =>
+    quote.status === 'ok'
+      ? quote.message.sender_id === currentUserId ? 'You' : senderProfiles[quote.message.sender_id]?.display_name || 'Unknown'
+      : ''
+
+  // Look up replied-to messages that are not on screen, with the same query
+  // the list uses. Hidden, blocked or cleared originals come back as nothing.
+  useEffect(() => {
+    const wanted = new Set(messages.map(m => m.reply_to_id).filter((id): id is string => !!id))
+    if (replyTo) wanted.add(replyTo.id)
+    const missing = [...wanted].filter(id => !messagesById.has(id) && !(id in quotes) && !quoteRequestsRef.current.has(id))
+    if (missing.length === 0) return
+    missing.forEach(id => quoteRequestsRef.current.add(id))
+    supabase
+      .from('messages')
+      .select(MESSAGE_SELECT)
+      .in('id', missing)
+      .then(({ data }) => {
+        setQuotes(prev => {
+          const next = { ...prev }
+          missing.forEach(id => {
+            next[id] = (data as Message[] | null)?.find(m => m.id === id) ?? null
+            quoteRequestsRef.current.delete(id)
+          })
+          return next
+        })
+      })
+  }, [messages, messagesById, quotes, replyTo, supabase])
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 60000)
@@ -509,19 +736,81 @@ export default function Thread({
     }
   }, [conversationId, currentUserId, supabase])
 
+  const startReply = (msg: Message) => {
+    setOpenMenuId(null)
+    setReplyTo(msg)
+    requestAnimationFrame(() => composerRef.current?.focus())
+  }
+
+  const flashMessage = (id: string) => {
+    const el = listRef.current?.querySelector(`[data-message-id="${id}"]`)
+    if (!el) return false
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlightId(id)
+    setTimeout(() => setHighlightId(current => (current === id ? null : current)), 1000)
+    return true
+  }
+
+  // Scrolls to a replied-to message and flashes it. If it is older than what
+  // is loaded, the messages in between are fetched first.
+  const jumpToMessage = async (quote: QuoteState, id: string) => {
+    if (flashMessage(id)) return
+    if (quote.status !== 'ok' || messages.length === 0) return
+    const oldest = messages[0]
+    if (new Date(quote.message.created_at) >= new Date(oldest.created_at)) return
+
+    const { data } = await supabase
+      .from('messages')
+      .select(MESSAGE_SELECT)
+      .eq('conversation_id', conversationId)
+      .or(`deleted_at.is.null,sender_id.eq.${currentUserId}`)
+      .gte('created_at', quote.message.created_at)
+      .lt('created_at', oldest.created_at)
+      .order('created_at', { ascending: true })
+      .limit(1000)
+
+    if (!data || data.length === 0) return
+    setMessages(prev => {
+      const known = new Set(prev.map(m => m.id))
+      return [...(data as Message[]).filter(m => !known.has(m.id)), ...prev]
+    })
+    setPendingJumpId(id)
+  }
+
+  // After older messages render, finish the jump.
+  useEffect(() => {
+    if (!pendingJumpId) return
+    const frame = requestAnimationFrame(() => {
+      flashMessage(pendingJumpId)
+      setPendingJumpId(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  })
+
   // Each row sits in a one-row grid; collapsing that row to 0fr animates the
   // height away. Clipping is only applied while collapsing so message menus
   // are never cut off.
-  const withCollapse = (id: string, node: React.ReactNode) => {
+  const withCollapse = (item: { id: string }, node: React.ReactNode) => {
+    const id = item.id
     const hiding = hidingIds.has(id)
+    const msg = 'type' in item ? null : (item as Message)
     return (
       <div
         key={id}
+        data-message-id={msg ? id : undefined}
         className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out motion-reduce:transition-none ${
           hiding ? 'grid-rows-[0fr] opacity-0 !mb-0' : 'grid-rows-[1fr]'
         }`}
       >
-        <div className={`min-h-0 ${hiding ? 'overflow-hidden' : ''}`}>{node}</div>
+        <div
+          className={`min-h-0 rounded-2xl transition-colors duration-700 motion-reduce:transition-none ${hiding ? 'overflow-hidden' : ''} ${
+            highlightId === id ? 'bg-[#0B8A68]/20 dark:bg-[#22C79A]/20' : ''
+          }`}
+        >
+          <SwipeToReply enabled={!!msg && !msg.deleted_at} onReply={() => msg && startReply(msg)}>
+            {node}
+          </SwipeToReply>
+        </div>
       </div>
     )
   }
@@ -530,13 +819,15 @@ export default function Thread({
     e.preventDefault()
     if (!body.trim()) return
     const text = body
+    const replyToId = replyTo?.id ?? null
     setBody('')
+    setReplyTo(null)
     
     if (Notification.permission === 'default') {
       Notification.requestPermission()
     }
     
-    await sendMessage(conversationId, text)
+    await sendMessage(conversationId, text, replyToId)
   }
 
   const uploadAttachment = async (prepared: PreparedAttachment, kind: AttachmentKind) => {
@@ -693,7 +984,7 @@ export default function Thread({
         onTouchStart={handleUserInteraction}
         onWheel={handleUserInteraction}
       >
-        {renderItems.map((item) => withCollapse(item.id, (() => {
+        {renderItems.map((item) => withCollapse(item, (() => {
           if ('type' in item && item.type === 'separator') {
             return (
               <div key={item.id} data-date={item.label} className="flex justify-center my-4">
@@ -730,6 +1021,17 @@ export default function Thread({
             }
           }
 
+          const quote = msg.reply_to_id && !isDeleted ? resolveQuote(msg.reply_to_id) : null
+          const quoteBlock = quote && (
+            <QuoteBlock
+              quote={quote}
+              senderLabel={quoteSenderLabel(quote)}
+              variant={isOwn ? 'own' : 'other'}
+              supabase={supabase}
+              onClick={() => jumpToMessage(quote, msg.reply_to_id!)}
+            />
+          )
+
           const canReport = !isOwn
           const hasMenu = !isEditing
           const menuOpen = openMenuId === msg.id
@@ -764,6 +1066,14 @@ export default function Thread({
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setOpenMenuId(null)} />
                   <div className="absolute top-full mt-1 bg-white dark:bg-[#141A20] shadow-lg rounded-lg border border-gray-200 dark:border-gray-800 z-40 py-1 min-w-[100px] flex flex-col" style={{ right: isOwn ? 0 : 'auto', left: isOwn ? 'auto' : 0 }}>
+                    {!isDeleted && (
+                      <button
+                        onClick={() => startReply(msg)}
+                        className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
+                      >
+                        Reply
+                      </button>
+                    )}
                     {canEdit && (
                       <button
                         onClick={() => {
@@ -854,7 +1164,7 @@ export default function Thread({
                 <div
                   {...longPress}
                   className={`overflow-hidden rounded-2xl ${
-                    msg.body
+                    msg.body || quoteBlock
                       ? isOwn
                         ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
                         : 'bg-white dark:bg-[#0B0F14] text-[#0B0F14] dark:text-[#F6F7F5]'
@@ -862,6 +1172,7 @@ export default function Thread({
                   }`}
                   style={{ width: '100%', maxWidth: 'min(280px, 70%)' }}
                 >
+                  {quoteBlock && <div className="p-1">{quoteBlock}</div>}
                   {mediaAttachments.map(att => (
                     <MediaAttachment key={att.id} attachment={att} supabase={supabase} meta={meta} />
                   ))}
@@ -913,6 +1224,7 @@ export default function Thread({
                     </div>
                   ) : (
                     <>
+                      {quoteBlock && <div className="-mx-2 mb-1.5">{quoteBlock}</div>}
                       {voiceAttachments.map(att => (
                         <VoiceAttachment key={att.id} attachment={att} supabase={supabase} isOwn={isOwn} sender={senderProfiles[msg.sender_id]} meta={voiceMeta} />
                       ))}
@@ -1002,6 +1314,17 @@ export default function Thread({
           <RecordingBar recorder={recorder} />
         ) : (
         <>
+        {replyTo && (
+          <div className="max-w-4xl mx-auto mb-2">
+            <QuoteBlock
+              quote={resolveQuote(replyTo.id)}
+              senderLabel={replyTo.sender_id === currentUserId ? 'You' : senderProfiles[replyTo.sender_id]?.display_name || 'Unknown'}
+              variant="composer"
+              supabase={supabase}
+              onCancel={() => setReplyTo(null)}
+            />
+          </div>
+        )}
         {composerError && (
           <p role="alert" className="text-sm text-red-600 dark:text-red-400 max-w-4xl mx-auto mb-2">{composerError}</p>
         )}
@@ -1048,6 +1371,13 @@ export default function Thread({
             onChange={(e) => {
               setBody(e.target.value)
               if (composerError) clearComposerError()
+            }}
+            onKeyDown={e => {
+              // Escape leaves reply mode but keeps whatever has been typed.
+              if (e.key === 'Escape' && replyTo) {
+                e.preventDefault()
+                setReplyTo(null)
+              }
             }}
             placeholder="Type a message..."
             className="flex-1 p-3 border border-gray-300 dark:border-gray-700 rounded-full bg-[#F6F7F5] dark:bg-[#0E1318] focus:outline-none focus:border-[#0B8A68] dark:focus:border-[#22C79A]"

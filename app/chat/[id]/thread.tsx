@@ -14,6 +14,8 @@ import VoiceNotePlayer from './voice-note'
 import { MESSAGE_SELECT } from './message-query'
 import { ReactionPill, QuickReactionBar, ReactorsSheet, type Reaction } from './reactions'
 import MessageMenu, { type MessageMenuItem } from './message-menu'
+import Avatar from '@/app/components/Avatar'
+import { describeEvent, nameColour, type MessageEvent } from '@/app/chat/group-utils'
 
 interface Attachment {
   id: string
@@ -39,7 +41,9 @@ export interface SenderProfile {
 interface Message {
   id: string
   conversation_id: string
+  // Null on system notices, which carry an event instead.
   sender_id: string
+  event?: MessageEvent | null
   body: string
   created_at: string
   edited_at?: string | null
@@ -396,8 +400,8 @@ export default function Thread({
   conversationId,
   initialMessages,
   currentUserId,
-  initialOtherDeliveredAt,
-  initialOtherReadAt,
+  initialReceipts,
+  isGroup,
   blockedUserId,
   wallpaper,
   wallpaperBrightness,
@@ -408,8 +412,9 @@ export default function Thread({
   conversationId: string
   initialMessages: Message[]
   currentUserId: string
-  initialOtherDeliveredAt: string | null
-  initialOtherReadAt: string | null
+  // Each other member's last read and delivered times.
+  initialReceipts: Record<string, { read: string | null, delivered: string | null }>
+  isGroup: boolean
   blockedUserId: string | null
   wallpaper: string | null
   wallpaperBrightness: number | null
@@ -447,8 +452,21 @@ export default function Thread({
   const bottomRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLInputElement>(null)
   
-  const [otherDeliveredAt, setOtherDeliveredAt] = useState<string | null>(initialOtherDeliveredAt)
-  const [otherReadAt, setOtherReadAt] = useState<string | null>(initialOtherReadAt)
+  const [receipts, setReceipts] = useState(initialReceipts)
+  // Ticks follow the member who is furthest behind, so a message only reads
+  // as read once every other member has read it. The page's current member
+  // list decides who counts, so people who left stop holding ticks back.
+  const earliest = (key: 'read' | 'delivered') => {
+    let min: string | null = null
+    for (const userId of Object.keys(initialReceipts)) {
+      const value = receipts[userId]?.[key] ?? initialReceipts[userId][key]
+      if (!value) return null
+      if (!min || new Date(value).getTime() < new Date(min).getTime()) min = value
+    }
+    return min
+  }
+  const otherReadAt = earliest('read')
+  const otherDeliveredAt = earliest('delivered')
   
   const [now, setNow] = useState(new Date())
 
@@ -517,18 +535,24 @@ export default function Thread({
   const renderItems = useMemo(() => {
     const items: (Message | { type: 'separator', label: string, id: string })[] = []
     let lastLabel = ''
+    // In groups, a run of messages from one sender shows the name and avatar once.
+    let previousSender: string | null = null
 
     messages.forEach(msg => {
       if (msg.deleted_at && msg.sender_id !== currentUserId) return
       // A message with no text and no attachment yet is an attachment still
       // on its way, or a voice note whose upload failed and is being removed.
-      if (!msg.deleted_at && !msg.body && !(msg.message_attachments && msg.message_attachments.length > 0)) return
+      // System notices have neither but carry an event.
+      if (!msg.event && !msg.deleted_at && !msg.body && !(msg.message_attachments && msg.message_attachments.length > 0)) return
       const label = getDateLabel(new Date(msg.created_at), now)
       if (label !== lastLabel) {
         items.push({ type: 'separator', label, id: `sep-${msg.id}` })
         lastLabel = label
+        previousSender = null
       }
-      items.push({ ...msg, dateLabel: label } as any)
+      const startsRun = !msg.event && msg.sender_id !== previousSender
+      previousSender = msg.event ? null : msg.sender_id
+      items.push({ ...msg, dateLabel: label, startsRun } as any)
     })
 
     if (pendingUploads.length > 0) {
@@ -717,8 +741,10 @@ export default function Thread({
         },
         (payload) => {
           if (payload.new.user_id !== currentUserId) {
-            setOtherDeliveredAt(payload.new.last_delivered_at)
-            setOtherReadAt(payload.new.last_read_at)
+            setReceipts(prev => ({
+              ...prev,
+              [payload.new.user_id]: { read: payload.new.last_read_at, delivered: payload.new.last_delivered_at },
+            }))
           }
         })
       .subscribe((status) => console.log(`receipts:${conversationId} channel:`, status))
@@ -851,6 +877,37 @@ export default function Thread({
     return () => cancelAnimationFrame(frame)
   })
 
+  const eventNames = useMemo(() => {
+    const names: Record<string, string | null> = {}
+    for (const [id, profile] of Object.entries(senderProfiles)) names[id] = profile.display_name
+    return names
+  }, [senderProfiles])
+
+  // In a group, a received message gets its sender's name above the bubble
+  // and their avatar beside it, on the first message of each run only.
+  // Direct chats and your own messages are left as they are.
+  const withSender = (item: Message | { type: 'separator' }, node: React.ReactNode) => {
+    if (!isGroup || 'type' in item) return node
+    const msg = item as Message & { startsRun?: boolean }
+    if (msg.event || msg.sender_id === currentUserId || msg.deleted_at) return node
+    const sender = senderProfiles[msg.sender_id]
+    return (
+      <div className="flex items-start gap-2">
+        <div className="w-8 flex-shrink-0">
+          {msg.startsRun && <Avatar url={sender?.avatar_url} name={sender?.display_name} className="w-8 h-8 text-xs" />}
+        </div>
+        <div className="flex-1 min-w-0">
+          {msg.startsRun && (
+            <p className={`text-xs font-semibold mb-0.5 ml-1 truncate ${nameColour(msg.sender_id)}`}>
+              {sender?.display_name || 'Someone'}
+            </p>
+          )}
+          {node}
+        </div>
+      </div>
+    )
+  }
+
   // Each row sits in a one-row grid; collapsing that row to 0fr animates the
   // height away. Clipping is only applied while collapsing so message menus
   // are never cut off.
@@ -871,7 +928,7 @@ export default function Thread({
             highlightId === id ? 'bg-[#0B8A68]/20 dark:bg-[#22C79A]/20' : ''
           }`}
         >
-          <SwipeToReply enabled={!!msg && !msg.deleted_at} onReply={() => msg && startReply(msg)}>
+          <SwipeToReply enabled={!!msg && !msg.deleted_at && !msg.event} onReply={() => msg && startReply(msg)}>
             {node}
           </SwipeToReply>
         </div>
@@ -1048,7 +1105,7 @@ export default function Thread({
         onTouchStart={handleUserInteraction}
         onWheel={handleUserInteraction}
       >
-        {renderItems.map((item) => withCollapse(item, (() => {
+        {renderItems.map((item) => withCollapse(item, withSender(item, (() => {
           if ('type' in item && item.type === 'separator') {
             return (
               <div key={item.id} data-date={item.label} className="flex justify-center my-4">
@@ -1060,6 +1117,15 @@ export default function Thread({
           }
 
           const msg = item as Message
+          if (msg.event) {
+            return (
+              <div key={msg.id} data-date={(msg as any).dateLabel} className="flex justify-center px-4">
+                <p className="text-center text-xs text-gray-500 dark:text-gray-400 max-w-md">
+                  {describeEvent(msg.event, currentUserId, eventNames)}
+                </p>
+              </div>
+            )
+          }
           const isOwn = msg.sender_id === currentUserId
           const msgTimeMs = new Date(msg.created_at).getTime()
           const isDeleted = !!msg.deleted_at
@@ -1319,7 +1385,7 @@ export default function Thread({
               )}
             </div>
           )
-        })()))}
+        })())))}
         
         {pendingUploads.map(upload => upload.kind === 'voice' ? (
            <div key={upload.id} data-date="Today" className="flex flex-col items-end">

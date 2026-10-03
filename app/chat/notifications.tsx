@@ -56,6 +56,8 @@ export default function Notifications({ currentUserId }: { currentUserId: string
           debouncedRefresh()
 
           const msg = payload.new as any
+          // System notices (group events) are not messages from anyone.
+          if (msg.event) return
           if (msg.sender_id !== currentUserId) {
             setUnreadTotal(prev => prev + 1)
             

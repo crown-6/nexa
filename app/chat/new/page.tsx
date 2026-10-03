@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { startConversation } from '@/app/chat/actions'
 import Avatar from '@/app/components/Avatar'
@@ -54,6 +55,15 @@ export default function NewChatPage() {
   return (
     <div className="flex-1 flex flex-col p-4 w-full max-w-2xl mx-auto overflow-y-auto">
       <h1 className="text-2xl font-bold font-display mb-6 mt-2">New Chat</h1>
+      <Link
+        href="/chat/new-group"
+        className="flex items-center gap-4 p-4 mb-4 bg-white dark:bg-[#0B0F14] rounded-lg shadow-sm border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-[#0E1318] transition-colors"
+      >
+        <span className="w-10 h-10 rounded-full bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] flex items-center justify-center flex-shrink-0">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        </span>
+        <span className="font-semibold">New group</span>
+      </Link>
       <input
         type="text"
         placeholder="Search by username or display name..."

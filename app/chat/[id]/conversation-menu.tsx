@@ -17,10 +17,11 @@ export interface OtherProfile {
 
 type OpenDialog = 'profile' | 'clear' | 'block' | 'report' | null
 
-export default function ConversationMenu({ conversationId, otherUser, isBlocked }: {
+export default function ConversationMenu({ conversationId, otherUser, isBlocked, isGroup = false }: {
   conversationId: string
   otherUser: OtherProfile | null
   isBlocked: boolean
+  isGroup?: boolean
 }) {
   const router = useRouter()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -60,6 +61,17 @@ export default function ConversationMenu({ conversationId, otherUser, isBlocked 
           <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
           <div className="absolute right-0 top-full mt-1 z-40 min-w-[180px] py-1 flex flex-col bg-white dark:bg-[#141A20] border border-gray-200 dark:border-gray-800 rounded-lg shadow-lg text-gray-700 dark:text-gray-300">
             {otherUser && <button onClick={() => open('profile')} className={itemClass}>View profile</button>}
+            {isGroup && (
+              <button
+                onClick={() => {
+                  setMenuOpen(false)
+                  router.push(`/chat/${conversationId}/info`)
+                }}
+                className={itemClass}
+              >
+                Group info
+              </button>
+            )}
             <button
               onClick={() => {
                 setMenuOpen(false)
@@ -100,7 +112,9 @@ export default function ConversationMenu({ conversationId, otherUser, isBlocked 
       {dialog === 'clear' && (
         <ConfirmDialog
           title="Clear this chat?"
-          message={`All messages in this chat will be removed for you. ${otherUser ? name : 'The other person'} keeps their copy.`}
+          message={isGroup
+            ? 'All messages in this group will be removed for you. Everyone else keeps their copy.'
+            : `All messages in this chat will be removed for you. ${otherUser ? name : 'The other person'} keeps their copy.`}
           confirmLabel="Clear chat"
           destructive
           onConfirm={async () => {

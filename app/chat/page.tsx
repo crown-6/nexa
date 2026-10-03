@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import Avatar from '@/app/components/Avatar'
+import { describeEvent, eventUserIds, firstName, type MessageEvent } from '@/app/chat/group-utils'
 
 export default async function ChatListPage() {
   const supabase = await createClient()
@@ -28,7 +29,7 @@ export default async function ChatListPage() {
   
   const { data: conversations } = await supabase
     .from('conversations')
-    .select('id, last_message_at')
+    .select('id, last_message_at, type, title, avatar_url')
     .in('id', conversationIds)
 
   const { data: allMembers } = await supabase
@@ -52,7 +53,7 @@ export default async function ChatListPage() {
   const lastMessagesPromises = conversationIds.map((id: string) => 
     supabase
       .from('messages')
-      .select('conversation_id, body, message_attachments(kind)')
+      .select('conversation_id, body, sender_id, event, message_attachments(kind)')
       .eq('conversation_id', id)
       .is('deleted_at', null)
       .order('created_at', { ascending: false })
@@ -62,12 +63,32 @@ export default async function ChatListPage() {
   const lastMessagesResults = await Promise.all(lastMessagesPromises)
   const lastMessages = lastMessagesResults.map(r => r.data).filter(Boolean)
 
+  // Names for group previews ("Michael: ...") and system notices, for people
+  // not already looked up as the other side of a direct chat.
+  const extraIds = new Set<string>()
+  lastMessages.forEach((m: any) => {
+    if (m.sender_id) extraIds.add(m.sender_id)
+    if (m.event) eventUserIds(m.event as MessageEvent).forEach(id => extraIds.add(id))
+  })
+  extraIds.delete(user.id)
+  profilesMap.forEach((_, id) => extraIds.delete(id))
+  if (extraIds.size > 0) {
+    const { data: more } = await supabase
+      .from('public_profiles')
+      .select('id, display_name, username, avatar_url')
+      .in('id', [...extraIds])
+    more?.forEach(p => profilesMap.set(p.id, p))
+  }
+  const names: Record<string, string | null> = {}
+  profilesMap.forEach((p, id) => { names[id] = p.display_name })
+
   const conversationData = overviews
     .map((o: any) => {
       const conv = conversations?.find(c => c.id === o.conversation_id)
       const members = allMembers?.filter(am => am.conversation_id === o.conversation_id) || []
-      const otherUser = members.length > 0 ? profilesMap.get(members[0].user_id) : null
-      const lastMsg = lastMessages.find((m: any) => m.conversation_id === o.conversation_id)
+      const isGroup = conv?.type === 'group'
+      const otherUser = !isGroup && members.length > 0 ? profilesMap.get(members[0].user_id) : null
+      const lastMsg: any = lastMessages.find((m: any) => m.conversation_id === o.conversation_id)
       
       let previewText = lastMsg?.body || ''
       if (!previewText && lastMsg?.message_attachments && lastMsg.message_attachments.length > 0) {
@@ -78,13 +99,20 @@ export default async function ChatListPage() {
                     : kind === 'voice' ? 'Voice message'
                     : 'Document'
       }
+      if (lastMsg?.event) {
+        // A system notice reads as itself, with no sender prefix.
+        previewText = describeEvent(lastMsg.event as MessageEvent, user.id, names)
+      } else if (isGroup && previewText && lastMsg?.sender_id) {
+        previewText = `${lastMsg.sender_id === user.id ? 'You' : firstName(names[lastMsg.sender_id])}: ${previewText}`
+      }
 
       return {
         id: o.conversation_id,
         unreadCount: o.unread_count || 0,
         lastMessageAt: conv?.last_message_at || o.last_message_at,
         previewText,
-        otherUser
+        otherUser,
+        group: isGroup ? { title: conv?.title as string | null, avatarUrl: conv?.avatar_url as string | null } : null,
       }
     })
     .sort((a, b) => {
@@ -106,16 +134,18 @@ export default async function ChatListPage() {
           const hasUnread = c.unreadCount > 0
           return (
             <Link key={c.id} href={`/chat/${c.id}`} className={`flex items-center p-4 bg-white dark:bg-[#0B0F14] rounded-lg shadow-sm border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-[#0E1318] transition-colors ${hasUnread ? 'font-bold' : ''}`}>
-              <Avatar url={c.otherUser?.avatar_url} name={c.otherUser?.display_name} className="w-12 h-12 mr-4 text-lg" />
+              {c.group
+                ? <Avatar group url={c.group.avatarUrl} name={c.group.title} className="w-12 h-12 mr-4 text-lg" />
+                : <Avatar url={c.otherUser?.avatar_url} name={c.otherUser?.display_name} className="w-12 h-12 mr-4 text-lg" />}
               <div className="flex-1 min-w-0 flex items-center justify-between">
                 <div className="flex-1 min-w-0 pr-4">
                   <div className="flex items-baseline mb-1">
                     <h3 className={`text-base truncate ${hasUnread ? 'font-bold' : 'font-semibold'}`}>
-                      {c.otherUser?.display_name || 'Unknown User'}
+                      {c.group ? c.group.title || 'Group' : c.otherUser?.display_name || 'Unknown User'}
                     </h3>
                   </div>
                   <p className={`text-sm truncate ${hasUnread ? 'text-gray-800 dark:text-gray-200 font-semibold' : 'text-gray-500 font-normal'}`}>
-                    {c.previewText ? c.previewText : `@${c.otherUser?.username || 'unknown'}`}
+                    {c.previewText ? c.previewText : c.group ? '' : `@${c.otherUser?.username || 'unknown'}`}
                   </p>
                 </div>
                 <div className="flex flex-col items-end flex-shrink-0 space-y-1">

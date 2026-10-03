@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { parseWallpaper, clampBrightness } from './wallpaper-utils'
 import { BIO_MAX_CHARS, bioLength } from './settings/profile/bio'
+import { GROUP_TITLE_MAX, GROUP_DESCRIPTION_MAX } from './group-utils'
 
 export async function startConversation(otherUserId: string) {
   const supabase = await createClient()
@@ -566,6 +567,176 @@ export async function setReaction(messageId: string, emoji: string | null): Prom
   if (error) {
     console.error('setReaction failed:', error)
     return { error: 'Could not save your reaction. Please try again.' }
+  }
+  return {}
+}
+
+// ---- Groups ----------------------------------------------------------------
+// The database decides who may do what (is_admin and the member policies).
+// These return a readable error when it refuses, rather than throwing.
+
+const REFUSED = "You don't have permission to do that in this group."
+
+export type GroupDetailsField = 'title' | 'description'
+export type GroupDetailsResult = { error?: string, field?: GroupDetailsField | null }
+
+function checkGroupDetails(title: string, description: string): GroupDetailsResult | null {
+  if (bioLength(title) < 1) return { error: 'Please give the group a name.', field: 'title' }
+  if (bioLength(title) > GROUP_TITLE_MAX) return { error: `The name can be at most ${GROUP_TITLE_MAX} characters.`, field: 'title' }
+  if (bioLength(description) > GROUP_DESCRIPTION_MAX) {
+    return { error: `The description can be at most ${GROUP_DESCRIPTION_MAX} characters.`, field: 'description' }
+  }
+  return null
+}
+
+// Creates the group through create_group, which adds the creator as owner
+// and the chosen people as members in one go.
+export async function createGroup(
+  title: string,
+  description: string,
+  memberIds: string[]
+): Promise<GroupDetailsResult & { id?: string }> {
+  const name = title.trim()
+  const about = description.trim()
+  const invalid = checkGroupDetails(name, about)
+  if (invalid) return invalid
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.', field: null }
+
+  const { data: id, error } = await supabase.rpc('create_group', {
+    p_type: 'group',
+    p_title: name,
+    p_members: memberIds,
+  })
+  if (error || !id) {
+    console.error('createGroup failed:', error)
+    return { error: 'Could not create the group. Please try again.', field: null }
+  }
+
+  if (about) {
+    const { error: aboutError } = await supabase.from('conversations').update({ description: about }).eq('id', id)
+    if (aboutError) console.error('Saving the group description failed:', aboutError)
+  }
+  return { id }
+}
+
+export async function updateGroupDetails(
+  conversationId: string,
+  title: string,
+  description: string
+): Promise<GroupDetailsResult> {
+  const name = title.trim()
+  const about = description.trim()
+  const invalid = checkGroupDetails(name, about)
+  if (invalid) return invalid
+
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('conversations')
+    .update({ title: name, description: about || null })
+    .eq('id', conversationId)
+    .select('id')
+
+  if (error) {
+    console.error('updateGroupDetails failed:', error)
+    const m = error.message.toLowerCase()
+    if (error.code === '23514' && m.includes('title')) return { error: `The name must be 1 to ${GROUP_TITLE_MAX} characters.`, field: 'title' }
+    if (error.code === '23514' && m.includes('description')) return { error: `The description can be at most ${GROUP_DESCRIPTION_MAX} characters.`, field: 'description' }
+    return { error: 'Could not save the group details. Please try again.', field: null }
+  }
+  if (!data || data.length === 0) return { error: REFUSED, field: null }
+  return {}
+}
+
+export async function setGroupIcon(conversationId: string, url: string | null): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('conversations')
+    .update({ avatar_url: url })
+    .eq('id', conversationId)
+    .select('id')
+  if (error) {
+    console.error('setGroupIcon failed:', error)
+    return { error: 'Could not save the group icon. Please try again.' }
+  }
+  if (!data || data.length === 0) return { error: REFUSED }
+  return {}
+}
+
+export async function addGroupMembers(conversationId: string, userIds: string[]): Promise<{ error?: string }> {
+  if (userIds.length === 0) return {}
+  const supabase = await createClient()
+  const now = new Date().toISOString()
+  const { error } = await supabase.from('conversation_members').insert(
+    userIds.map(user_id => ({
+      conversation_id: conversationId,
+      user_id,
+      role: 'member',
+      joined_at: now,
+      last_read_at: now,
+      last_delivered_at: now,
+    }))
+  )
+  if (error) {
+    console.error('addGroupMembers failed:', error)
+    return { error: error.code === '42501' ? REFUSED : 'Could not add those people. Please try again.' }
+  }
+  return {}
+}
+
+export async function removeGroupMember(conversationId: string, userId: string): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('conversation_members')
+    .delete()
+    .eq('conversation_id', conversationId)
+    .eq('user_id', userId)
+    .select('user_id')
+  if (error) {
+    console.error('removeGroupMember failed:', error)
+    return { error: 'Could not remove that person. Please try again.' }
+  }
+  if (!data || data.length === 0) return { error: REFUSED }
+  return {}
+}
+
+export async function setMemberRole(
+  conversationId: string,
+  userId: string,
+  role: 'admin' | 'member'
+): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('conversation_members')
+    .update({ role })
+    .eq('conversation_id', conversationId)
+    .eq('user_id', userId)
+    .select('user_id')
+  if (error) {
+    console.error('setMemberRole failed:', error)
+    return { error: REFUSED }
+  }
+  if (!data || data.length === 0) return { error: REFUSED }
+  return {}
+}
+
+// Deletes your own member row. If you are the owner, the database hands
+// ownership to another member.
+export async function leaveGroup(conversationId: string): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  const { error } = await supabase
+    .from('conversation_members')
+    .delete()
+    .eq('conversation_id', conversationId)
+    .eq('user_id', user.id)
+  if (error) {
+    console.error('leaveGroup failed:', error)
+    return { error: 'Could not leave the group. Please try again.' }
   }
   return {}
 }

@@ -6,6 +6,8 @@ import Avatar from '@/app/components/Avatar'
 import ConversationMenu, { type OtherProfile } from './conversation-menu'
 import { resolveWallpaper } from '@/app/chat/wallpaper-utils'
 import { MESSAGE_SELECT } from './message-query'
+import ConversationRealtime from './conversation-realtime'
+import { eventUserIds, firstName, memberSummary, type MessageEvent } from '@/app/chat/group-utils'
 
 export default async function ConversationPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -23,8 +25,16 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
     redirect('/chat')
   }
 
+  const { data: conversation } = await supabase
+    .from('conversations')
+    .select('id, type, title, avatar_url')
+    .eq('id', id)
+    .single()
+  const isGroup = conversation?.type === 'group'
+
   const me = members.find(m => m.user_id === user.id)
-  const otherMember = members.find(m => m.user_id !== user.id)
+  const otherMembers = members.filter(m => m.user_id !== user.id)
+  const otherMember = isGroup ? undefined : otherMembers[0]
   let otherUser: OtherProfile | null = null
   let isBlocked = false
   if (otherMember?.user_id) {
@@ -90,11 +100,42 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
     .single()
   const wallpaper = resolveWallpaper(me, myProfile)
 
-  // Avatars for voice note bubbles, keyed by sender.
+  // Names and avatars keyed by user: for bubbles, quotes, reactions and, in
+  // groups, sender names and system notices. People named in a notice may
+  // have left, so they are looked up too.
   const senderProfiles: Record<string, { avatar_url: string | null, display_name: string | null }> = {
     [user.id]: { avatar_url: myProfile?.avatar_url ?? null, display_name: myProfile?.display_name ?? null },
   }
   if (otherUser) senderProfiles[otherUser.id] = { avatar_url: otherUser.avatar_url, display_name: otherUser.display_name }
+  if (isGroup) {
+    const ids = new Set<string>(otherMembers.map(m => m.user_id))
+    messages.forEach(m => {
+      if (m.sender_id) ids.add(m.sender_id)
+      if (m.event) eventUserIds(m.event as MessageEvent).forEach(uid => ids.add(uid))
+    })
+    ids.delete(user.id)
+    if (ids.size > 0) {
+      const { data: people } = await supabase
+        .from('public_profiles')
+        .select('id, display_name, avatar_url')
+        .in('id', [...ids])
+      people?.forEach(p => { senderProfiles[p.id] = { avatar_url: p.avatar_url, display_name: p.display_name } })
+    }
+  }
+
+  // Each other member's receipts. Ticks use the earliest, so a message only
+  // shows as read once everyone has read it. A direct chat has just one.
+  const initialReceipts: Record<string, { read: string | null, delivered: string | null }> = {}
+  otherMembers.forEach(m => { initialReceipts[m.user_id] = { read: m.last_read_at ?? null, delivered: m.last_delivered_at ?? null } })
+
+  const memberLine = isGroup
+    ? memberSummary([
+        ...otherMembers
+          .map(m => firstName(senderProfiles[m.user_id]?.display_name))
+          .sort((a, b) => a.localeCompare(b)),
+        'You',
+      ])
+    : ''
 
   return (
     <div className="flex flex-col h-full absolute inset-0 bg-white dark:bg-[#0B0F14]">
@@ -102,14 +143,25 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         <Link href="/chat" className="mr-4 text-gray-500 hover:text-gray-900 dark:hover:text-gray-100 transition-colors">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </Link>
-        <div className="flex items-center">
-          <Avatar url={otherUser?.avatar_url} name={otherUser?.display_name} className="w-10 h-10 mr-3 text-sm" />
-          <div className="flex flex-col">
-            <span className="font-semibold">{otherUser?.display_name || 'Unknown'}</span>
-            <span className="text-xs text-gray-500">@{otherUser?.username || 'unknown'}</span>
+        {isGroup ? (
+          <Link href={`/chat/${id}/info`} className="flex items-center min-w-0 flex-1 rounded-lg -my-1 py-1 hover:bg-gray-50 dark:hover:bg-[#0E1318] transition-colors">
+            <Avatar group url={conversation?.avatar_url} name={conversation?.title} className="w-10 h-10 mr-3 text-sm" />
+            <div className="flex flex-col min-w-0">
+              <span className="font-semibold truncate">{conversation?.title || 'Group'}</span>
+              <span className="text-xs text-gray-500 truncate">{memberLine}</span>
+            </div>
+          </Link>
+        ) : (
+          <div className="flex items-center">
+            <Avatar url={otherUser?.avatar_url} name={otherUser?.display_name} className="w-10 h-10 mr-3 text-sm" />
+            <div className="flex flex-col">
+              <span className="font-semibold">{otherUser?.display_name || 'Unknown'}</span>
+              <span className="text-xs text-gray-500">@{otherUser?.username || 'unknown'}</span>
+            </div>
           </div>
-        </div>
-        <ConversationMenu conversationId={id} otherUser={otherUser} isBlocked={isBlocked} />
+        )}
+        <ConversationMenu conversationId={id} otherUser={otherUser} isBlocked={isBlocked} isGroup={isGroup} />
+        {isGroup && <ConversationRealtime conversationId={id} />}
       </header>
       {/* Keyed on cleared_before so clearing the chat remounts the thread with the new message list. */}
       <Thread
@@ -117,8 +169,8 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         conversationId={id}
         initialMessages={messages}
         currentUserId={user.id}
-        initialOtherDeliveredAt={otherMember?.last_delivered_at || null}
-        initialOtherReadAt={otherMember?.last_read_at || null}
+        initialReceipts={initialReceipts}
+        isGroup={isGroup}
         blockedUserId={isBlocked ? otherMember?.user_id ?? null : null}
         wallpaper={wallpaper.value}
         wallpaperBrightness={wallpaper.brightness}

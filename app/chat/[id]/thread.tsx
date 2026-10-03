@@ -13,6 +13,7 @@ import { useVoiceRecorder, RecordingBar, MicIcon, formatClock, type VoiceRecordi
 import VoiceNotePlayer from './voice-note'
 import { MESSAGE_SELECT } from './message-query'
 import { ReactionPill, QuickReactionBar, ReactorsSheet, type Reaction } from './reactions'
+import MessageMenu, { type MessageMenuItem } from './message-menu'
 
 interface Attachment {
   id: string
@@ -364,8 +365,10 @@ function SwipeToReply({ enabled, onReply, children }: {
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg>
       </span>
+      {/* Only transformed mid-swipe: a transform at rest would make this the
+          containing block for any position:fixed overlay inside the message. */}
       <div
-        style={{ transform: `translateX(${dx}px)` }}
+        style={dx !== 0 ? { transform: `translateX(${dx}px)` } : undefined}
         className={dx === 0 ? 'transition-transform duration-200 ease-out motion-reduce:transition-none' : ''}
       >
         {children}
@@ -458,7 +461,9 @@ export default function Thread({
 
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState('')
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  // The one open message menu: which message, and what it is anchored to.
+  const [menuFor, setMenuFor] = useState<{ id: string, anchor: DOMRect } | null>(null)
+  const closeMenu = useCallback(() => setMenuFor(null), [])
   const [isSavingEdit, setIsSavingEdit] = useState(false)
   const longPressTimeoutRef = useRef<NodeJS.Timeout | null>(null)
 
@@ -787,7 +792,7 @@ export default function Thread({
   }
 
   const startReply = (msg: Message) => {
-    setOpenMenuId(null)
+    setMenuFor(null)
     setReplyTo(msg)
     requestAnimationFrame(() => composerRef.current?.focus())
   }
@@ -1057,9 +1062,7 @@ export default function Thread({
           const msg = item as Message
           const isOwn = msg.sender_id === currentUserId
           const msgTimeMs = new Date(msg.created_at).getTime()
-          const hasAttachments = msg.message_attachments && msg.message_attachments.length > 0
           const isDeleted = !!msg.deleted_at
-          const canEdit = isOwn && !isDeleted && !hasAttachments && (now.getTime() - msgTimeMs < EDIT_TIME_LIMIT_MS)
           const isEditing = editingMessageId === msg.id
           
           let ticks = null
@@ -1122,17 +1125,17 @@ export default function Thread({
             }
           }
 
-          const canReport = !isOwn
           const hasMenu = !isEditing
-          const menuOpen = openMenuId === msg.id
+          const menuOpen = menuFor?.id === msg.id
 
+          // Touch has no hover, so a long press opens the menu, anchored to the bubble.
           const longPress = {
-            onTouchStart: () => {
-              if (hasMenu) {
-                longPressTimeoutRef.current = setTimeout(() => {
-                  setOpenMenuId(msg.id)
-                }, 500)
-              }
+            onTouchStart: (e: React.TouchEvent) => {
+              if (!hasMenu) return
+              const bubble = e.currentTarget as HTMLElement
+              longPressTimeoutRef.current = setTimeout(() => {
+                setMenuFor({ id: msg.id, anchor: bubble.getBoundingClientRect() })
+              }, 500)
             },
             onTouchEnd: () => {
               if (longPressTimeoutRef.current) clearTimeout(longPressTimeoutRef.current)
@@ -1142,76 +1145,24 @@ export default function Thread({
             },
           }
 
-          // On small screens the button stays hidden; a long press opens the menu instead.
+          // Sits in the row beside its own bubble. Shown on hover where the
+          // device can hover; touch devices use the long press instead.
           const menu = hasMenu && (
-            <div className={`relative flex-shrink-0 self-center transition-opacity ${menuOpen ? 'block opacity-100' : 'hidden md:block opacity-0 group-hover:opacity-100'}`}>
-              <button
-                onClick={() => setOpenMenuId(menuOpen ? null : msg.id)}
-                aria-label="Message options"
-                className="p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-[#1A2128] text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
-              </button>
-              {menuOpen && (
-                <>
-                  <div className="fixed inset-0 z-30" onClick={() => setOpenMenuId(null)} />
-                  <div className="absolute top-full mt-1 bg-white dark:bg-[#141A20] shadow-lg rounded-lg border border-gray-200 dark:border-gray-800 z-40 py-1 min-w-[100px] flex flex-col" style={{ right: isOwn ? 0 : 'auto', left: isOwn ? 'auto' : 0 }}>
-                    {!isDeleted && (
-                      <button
-                        onClick={() => startReply(msg)}
-                        className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
-                      >
-                        Reply
-                      </button>
-                    )}
-                    {!isDeleted && (
-                      <button
-                        onClick={() => {
-                          setOpenMenuId(null)
-                          setReactPickerFor(msg.id)
-                        }}
-                        className="flex items-center text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
-                      >
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mr-2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
-                        React
-                      </button>
-                    )}
-                    {canEdit && (
-                      <button
-                        onClick={() => {
-                          setEditingMessageId(msg.id)
-                          setEditingText(msg.body)
-                          setOpenMenuId(null)
-                        }}
-                        className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
-                      >
-                        Edit
-                      </button>
-                    )}
-                    {canReport && (
-                      <button
-                        onClick={() => {
-                          setReportTarget({ messageId: msg.id, senderId: msg.sender_id })
-                          setOpenMenuId(null)
-                        }}
-                        className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-red-600 dark:text-red-400 font-medium"
-                      >
-                        Report
-                      </button>
-                    )}
-                    <button
-                      onClick={() => {
-                        setDeleteTarget(msg)
-                        setOpenMenuId(null)
-                      }}
-                      className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-red-600 dark:text-red-400 font-medium"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={e => {
+                const anchor = e.currentTarget.getBoundingClientRect()
+                setMenuFor(current => (current?.id === msg.id ? null : { id: msg.id, anchor }))
+              }}
+              aria-label="Message options"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className={`hidden [@media(hover:hover)]:block flex-shrink-0 self-center p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-[#1A2128] text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-opacity ${
+                menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+              }`}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            </button>
           )
 
           const timeLabel = new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -1545,6 +1496,28 @@ export default function Thread({
           }}
         />
       )}
+
+      {menuFor && (() => {
+        const msg = messagesById.get(menuFor.id)
+        if (!msg) return null
+        const isOwn = msg.sender_id === currentUserId
+        const isDeleted = !!msg.deleted_at
+        const hasAttachments = !!msg.message_attachments?.length
+        const canEdit = isOwn && !isDeleted && !hasAttachments && now.getTime() - new Date(msg.created_at).getTime() < EDIT_TIME_LIMIT_MS
+        const items: MessageMenuItem[] = []
+        if (!isDeleted) {
+          items.push({ label: 'Reply', onSelect: () => startReply(msg) })
+          items.push({
+            label: 'React',
+            onSelect: () => setReactPickerFor(msg.id),
+            icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mr-2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>,
+          })
+        }
+        if (canEdit) items.push({ label: 'Edit', onSelect: () => { setEditingMessageId(msg.id); setEditingText(msg.body) } })
+        if (!isOwn) items.push({ label: 'Report', destructive: true, onSelect: () => setReportTarget({ messageId: msg.id, senderId: msg.sender_id }) })
+        items.push({ label: 'Delete', destructive: true, onSelect: () => setDeleteTarget(msg) })
+        return <MessageMenu anchor={menuFor.anchor} align={isOwn ? 'end' : 'start'} items={items} onClose={closeMenu} />
+      })()}
 
       {reactorsFor && (reactions[reactorsFor]?.length ?? 0) > 0 && (
         <ReactorsSheet

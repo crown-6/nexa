@@ -532,3 +532,40 @@ export async function setProfileVisibility(
   }
   return {}
 }
+
+// Sets, replaces or (with null) removes the current user's reaction on a
+// message. One reaction per person: the primary key is (message_id, user_id).
+export async function setReaction(messageId: string, emoji: string | null): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  if (emoji !== null && (emoji.trim() === '' || emoji.length > 32)) {
+    return { error: 'That reaction is not valid.' }
+  }
+
+  // Read through the messages read policy first: a message you hid, or one
+  // deleted for everyone, cannot be reacted to.
+  const { data: message } = await supabase
+    .from('messages')
+    .select('id, deleted_at')
+    .eq('id', messageId)
+    .maybeSingle()
+  if (!message || message.deleted_at) return { error: 'This message is no longer available.' }
+
+  const { error } = emoji === null
+    ? await supabase
+        .from('message_reactions')
+        .delete()
+        .eq('message_id', messageId)
+        .eq('user_id', user.id)
+    : await supabase
+        .from('message_reactions')
+        .upsert({ message_id: messageId, user_id: user.id, emoji }, { onConflict: 'message_id,user_id' })
+
+  if (error) {
+    console.error('setReaction failed:', error)
+    return { error: 'Could not save your reaction. Please try again.' }
+  }
+  return {}
+}

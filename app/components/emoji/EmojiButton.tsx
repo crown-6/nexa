@@ -12,11 +12,14 @@ const EmojiPickerPanel = dynamic(() => import('./EmojiPickerPanel'), {
 // A smiley button that opens the emoji picker above it, or as a bottom
 // sheet on narrow screens. It stays open across picks; clicking the button
 // again, clicking outside, or pressing Escape closes it.
-export default function EmojiButton({ onSelect, className = '', align = 'left' }: {
+export default function EmojiButton({ onSelect, className = '', align = 'left', icon, label }: {
   onSelect: (emoji: string) => void
   className?: string
   // Which edge of the button the popover lines up with.
   align?: 'left' | 'right'
+  // Replaces the smiley, e.g. a "+" for more reactions.
+  icon?: React.ReactNode
+  label?: string
 }) {
   const [open, setOpen] = useState(false)
   const narrow = useMediaQuery('(max-width: 639px)')
@@ -54,11 +57,11 @@ export default function EmojiButton({ onSelect, className = '', align = 'left' }
       <button
         type="button"
         onClick={() => setOpen(o => !o)}
-        aria-label={open ? 'Close emoji picker' : 'Open emoji picker'}
+        aria-label={label ?? (open ? 'Close emoji picker' : 'Open emoji picker')}
         aria-expanded={open}
         className={className}
       >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+        {icon ?? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>}
       </button>
 
       {open && (narrow ? (

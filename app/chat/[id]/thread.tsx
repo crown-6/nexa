@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser, deleteForMe, deleteForEveryone, createVoiceMessage, attachVoiceNote, discardVoiceMessage } from '@/app/chat/actions'
+import { sendMessage, markRead, markDelivered, sendAttachment, editMessage, unblockUser, deleteForMe, deleteForEveryone, createVoiceMessage, attachVoiceNote, discardVoiceMessage, setReaction } from '@/app/chat/actions'
 import { ReportDialog, DeleteMessageDialog } from './dialogs'
 import WallpaperLayer, { useWallpaperChanges } from '@/app/chat/wallpaper-layer'
 import EmojiButton from '@/app/components/emoji/EmojiButton'
@@ -12,6 +12,7 @@ import AttachmentPreview, { formatSize, type AttachmentKind, type PreparedAttach
 import { useVoiceRecorder, RecordingBar, MicIcon, formatClock, type VoiceRecording } from './voice-recorder'
 import VoiceNotePlayer from './voice-note'
 import { MESSAGE_SELECT } from './message-query'
+import { ReactionPill, QuickReactionBar, ReactorsSheet, type Reaction } from './reactions'
 
 interface Attachment {
   id: string
@@ -399,6 +400,7 @@ export default function Thread({
   wallpaperBrightness,
   senderProfiles,
   initialQuotes,
+  initialReactions,
 }: {
   conversationId: string
   initialMessages: Message[]
@@ -412,10 +414,15 @@ export default function Thread({
   // Replied-to messages outside the loaded page; null means the read policy
   // returned nothing, so the original is unavailable to this user.
   initialQuotes: Record<string, Message | null>
+  initialReactions: Record<string, Reaction[]>
 }) {
   const router = useRouter()
   const [messages, setMessages] = useState<Message[]>(initialMessages)
   const [quotes, setQuotes] = useState<Record<string, Message | null>>(initialQuotes)
+  const [reactions, setReactions] = useState<Record<string, Reaction[]>>(initialReactions)
+  const [reactPickerFor, setReactPickerFor] = useState<string | null>(null)
+  const [reactorsFor, setReactorsFor] = useState<string | null>(null)
+  const lastTapRef = useRef<{ id: string, time: number } | null>(null)
   const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
   const [pendingJumpId, setPendingJumpId] = useState<string | null>(null)
@@ -729,12 +736,55 @@ export default function Thread({
         })
       .subscribe((status) => console.log(`attachments:${conversationId} channel:`, status))
 
+    const putReaction = (row: { message_id: string, user_id: string, emoji: string }) => {
+      setReactions(prev => ({
+        ...prev,
+        [row.message_id]: [...(prev[row.message_id] ?? []).filter(r => r.user_id !== row.user_id), { user_id: row.user_id, emoji: row.emoji }],
+      }))
+    }
+    const reactionFilter = `conversation_id=eq.${conversationId}`
+    const reactionsChannel = supabase
+      .channel(`reactions:${conversationId}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'message_reactions', filter: reactionFilter },
+        payload => putReaction(payload.new as { message_id: string, user_id: string, emoji: string }))
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'message_reactions', filter: reactionFilter },
+        payload => putReaction(payload.new as { message_id: string, user_id: string, emoji: string }))
+      // Delete events only carry the primary key, so Supabase cannot filter
+      // them by conversation. Ignore any for messages that are not here.
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'message_reactions' },
+        payload => {
+          const { message_id, user_id } = payload.old as { message_id?: string, user_id?: string }
+          if (!message_id || !user_id) return
+          setReactions(prev => {
+            if (!prev[message_id]) return prev
+            return { ...prev, [message_id]: prev[message_id].filter(r => r.user_id !== user_id) }
+          })
+        })
+      .subscribe((status) => console.log(`reactions:${conversationId} channel:`, status))
+
     return () => {
       supabase.removeChannel(msgChannel)
       supabase.removeChannel(receiptsChannel)
       supabase.removeChannel(attachChannel)
+      supabase.removeChannel(reactionsChannel)
     }
   }, [conversationId, currentUserId, supabase])
+
+  // Sets your reaction, or removes it when you pick the one you already have.
+  // The change shows at once and is rolled back if the save fails.
+  const react = async (messageId: string, emoji: string | null) => {
+    const before = reactions[messageId] ?? []
+    const mine = before.find(r => r.user_id === currentUserId)
+    const next = emoji !== null && mine?.emoji === emoji ? null : emoji
+    const others = before.filter(r => r.user_id !== currentUserId)
+    setReactions(prev => ({ ...prev, [messageId]: next ? [...others, { user_id: currentUserId, emoji: next }] : others }))
+
+    const result = await setReaction(messageId, next)
+    if (result.error) {
+      setReactions(prev => ({ ...prev, [messageId]: before }))
+      alert(result.error)
+    }
+  }
 
   const startReply = (msg: Message) => {
     setOpenMenuId(null)
@@ -770,6 +820,15 @@ export default function Thread({
       .limit(1000)
 
     if (!data || data.length === 0) return
+    const { data: olderReactions } = await supabase
+      .from('message_reactions')
+      .select('message_id, user_id, emoji')
+      .in('message_id', (data as Message[]).map(m => m.id))
+    setReactions(prev => {
+      const next = { ...prev }
+      olderReactions?.forEach(r => { next[r.message_id] = [...(next[r.message_id] ?? []), { user_id: r.user_id, emoji: r.emoji }] })
+      return next
+    })
     setMessages(prev => {
       const known = new Set(prev.map(m => m.id))
       return [...(data as Message[]).filter(m => !known.has(m.id)), ...prev]
@@ -1032,6 +1091,37 @@ export default function Thread({
             />
           )
 
+          const messageReactions = isDeleted ? [] : reactions[msg.id] ?? []
+          const myReaction = messageReactions.find(r => r.user_id === currentUserId)?.emoji ?? null
+          const side = isOwn ? 'right' : 'left'
+          const reactionPill = (
+            <ReactionPill reactions={messageReactions} currentUserId={currentUserId} side={side} onClick={() => setReactorsFor(msg.id)} />
+          )
+          const quickBar = reactPickerFor === msg.id && (
+            <QuickReactionBar
+              align={side}
+              currentEmoji={myReaction}
+              onPick={emoji => {
+                setReactPickerFor(null)
+                react(msg.id, emoji)
+              }}
+              onClose={() => setReactPickerFor(null)}
+            />
+          )
+          // Double tap (touch) applies a thumbs up, ignoring taps on controls.
+          const onBubblePointerUp = (e: React.PointerEvent) => {
+            if (e.pointerType !== 'touch' || isDeleted) return
+            if ((e.target as Element).closest('button, a, input, textarea, video, audio, [role="slider"]')) return
+            const now = Date.now()
+            const last = lastTapRef.current
+            if (last && last.id === msg.id && now - last.time < 300) {
+              lastTapRef.current = null
+              if (myReaction !== '👍') react(msg.id, '👍')
+            } else {
+              lastTapRef.current = { id: msg.id, time: now }
+            }
+          }
+
           const canReport = !isOwn
           const hasMenu = !isEditing
           const menuOpen = openMenuId === msg.id
@@ -1072,6 +1162,18 @@ export default function Thread({
                         className="text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
                       >
                         Reply
+                      </button>
+                    )}
+                    {!isDeleted && (
+                      <button
+                        onClick={() => {
+                          setOpenMenuId(null)
+                          setReactPickerFor(msg.id)
+                        }}
+                        className="flex items-center text-left px-4 py-2 text-sm hover:bg-gray-50 dark:hover:bg-[#1A2128] text-gray-700 dark:text-gray-300 font-medium"
+                      >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mr-2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                        React
                       </button>
                     )}
                     {canEdit && (
@@ -1161,8 +1263,10 @@ export default function Thread({
             )
             return (
               <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex items-center group space-x-2 ${isOwn ? 'flex-row-reverse space-x-reverse' : ''}`}>
+                <div className="relative pb-3" style={{ width: '100%', maxWidth: 'min(280px, 70%)' }}>
                 <div
                   {...longPress}
+                  onPointerUp={onBubblePointerUp}
                   className={`overflow-hidden rounded-2xl ${
                     msg.body || quoteBlock
                       ? isOwn
@@ -1170,13 +1274,15 @@ export default function Thread({
                         : 'bg-white dark:bg-[#0B0F14] text-[#0B0F14] dark:text-[#F6F7F5]'
                       : ''
                   }`}
-                  style={{ width: '100%', maxWidth: 'min(280px, 70%)' }}
                 >
                   {quoteBlock && <div className="p-1">{quoteBlock}</div>}
                   {mediaAttachments.map(att => (
                     <MediaAttachment key={att.id} attachment={att} supabase={supabase} meta={meta} />
                   ))}
                   {msg.body && <p className="px-3 py-2 break-words whitespace-pre-wrap text-[15px] leading-relaxed">{msg.body}</p>}
+                </div>
+                {reactionPill}
+                {quickBar}
                 </div>
                 {menu}
               </div>
@@ -1187,13 +1293,18 @@ export default function Thread({
             <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex flex-col group ${isOwn ? 'items-end' : 'items-start'}`}>
               {/* A voice row spans the full width so the bubble's percentage max-width has a definite base. */}
               <div className={`flex items-end ${isOwn ? 'flex-row-reverse space-x-reverse space-x-2' : 'space-x-2'} max-w-full ${isVoice ? 'w-full' : ''}`}>
+                {/* The wrapper takes the bubble's width limits and reserves room
+                    below it, so a reaction pill never widens the bubble or
+                    moves the timestamp. */}
+                <div className={`relative pb-3 max-w-[85%] sm:max-w-[75%] ${isVoice ? 'w-72 min-w-0' : ''}`}>
                 <div
-                  className={`max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl ${isVoice ? 'w-72 min-w-0 overflow-hidden' : ''} ${
+                  className={`px-4 py-2 rounded-2xl ${isVoice ? 'overflow-hidden' : ''} ${
                     isOwn
                       ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
                       : 'bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 text-[#0B0F14] dark:text-[#F6F7F5]'
                   }`}
                   {...longPress}
+                  onPointerUp={onBubblePointerUp}
                 >
                   {isEditing ? (
                     <div className="flex flex-col space-y-2 min-w-[200px] w-full max-w-[calc(100vw-80px)]">
@@ -1238,6 +1349,9 @@ export default function Thread({
                       {msg.body && <p className="break-words whitespace-pre-wrap text-[15px] leading-relaxed">{msg.body}</p>}
                     </>
                   )}
+                </div>
+                {reactionPill}
+                {quickBar}
                 </div>
 
                 {menu}
@@ -1429,6 +1543,20 @@ export default function Thread({
             setPreviewFile(null)
             uploadAttachment(prepared, kind)
           }}
+        />
+      )}
+
+      {reactorsFor && (reactions[reactorsFor]?.length ?? 0) > 0 && (
+        <ReactorsSheet
+          reactions={reactions[reactorsFor]}
+          currentUserId={currentUserId}
+          people={senderProfiles}
+          onRemoveMine={() => {
+            const id = reactorsFor
+            setReactorsFor(null)
+            react(id, null)
+          }}
+          onClose={() => setReactorsFor(null)}
         />
       )}
 

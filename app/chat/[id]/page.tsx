@@ -55,6 +55,19 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
 
   const messages = (rawMessages || []).reverse()
 
+  // Reactions on the loaded messages. RLS decides which ones you may see,
+  // so reactions from people you blocked are already left out.
+  const initialReactions: Record<string, { user_id: string, emoji: string }[]> = {}
+  if (messages.length > 0) {
+    const { data: reactions } = await supabase
+      .from('message_reactions')
+      .select('message_id, user_id, emoji')
+      .in('message_id', messages.map(m => m.id))
+    reactions?.forEach(r => {
+      (initialReactions[r.message_id] ??= []).push({ user_id: r.user_id, emoji: r.emoji })
+    })
+  }
+
   // Messages quoted by replies but not in the loaded page. Read with the same
   // query, so the read policy decides: no row back means unavailable to you.
   const loadedIds = new Set(messages.map(m => m.id))
@@ -111,6 +124,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         wallpaperBrightness={wallpaper.brightness}
         senderProfiles={senderProfiles}
         initialQuotes={initialQuotes}
+        initialReactions={initialReactions}
       />
     </div>
   )

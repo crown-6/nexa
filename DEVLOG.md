@@ -83,3 +83,171 @@ rules rather than replacing the whole thing.
 ### Next
 
 Phase 2: one to one messaging with real time delivery.
+
+## Day 3 — 29 September
+
+Built the messaging core: `conversations`, `conversation_members` and
+`messages`, with row level security on all three.
+
+Hit the first real database problem. The policy on `conversation_members`
+needed to ask "is this user a member of this conversation?", which meant
+querying `conversation_members`, which triggered the policy again. Infinite
+recursion. The fix was a `SECURITY DEFINER` function, `is_member()`, which
+runs with the function owner's rights and so does not re-trigger the policy.
+That one function ended up being used by almost every policy I wrote
+afterwards, including the storage policies for file uploads.
+
+Added `start_direct_conversation()` as an RPC so that opening a chat with
+someone twice reuses the existing thread instead of creating a second one.
+Doing it in the database rather than the app means two clicks in quick
+succession cannot race each other into two threads.
+
+Read receipts came next: `last_delivered_at` on the member row, and a
+`conversation_overview` view that computes `unread_count` per conversation.
+
+**Problem:** messages did not appear until I reloaded the tab. The realtime
+subscription was firing correctly, but the chat list is a server component,
+so it had rendered once on the server and had no idea new rows existed.
+Fixed by calling `router.refresh()` from the client-side notification
+component when a message arrives.
+
+**Lesson:** when something "isn't updating", first work out whether the code
+that should update it ever runs again at all.
+
+Attachments went into a private storage bucket with policies keyed to the
+first folder segment being the conversation id, checked with the same
+`is_member()` helper. A file is therefore unreachable by anyone outside the
+conversation, and that is enforced by Postgres rather than by my interface.
+
+## Day 4 — 30 September
+
+Editing, deleting, safety, and the first deployment.
+
+Message editing is governed by a `BEFORE UPDATE` trigger rather than by form
+validation. It refuses edits after fifteen minutes, refuses to edit a
+deleted or attachment-only message, and blocks any attempt to change the id,
+sender, conversation or creation time. The rule holds even if someone calls
+the API directly.
+
+Deletion split into two behaviours:
+
+- **Delete for me** inserts a row into `message_hides`, and the read policy
+  filters those out. Only affects the person who deleted.
+- **Delete for everyone** sets `deleted_at`, and the trigger nulls the body
+  text. The text is genuinely gone from the row, not merely hidden by the
+  interface.
+
+Clear chat works the same way: a `cleared_before` timestamp on the member
+row, and the read policy only returns messages newer than it. Clearing a
+chat affects nobody else.
+
+Then blocking and reporting: a `blocks` table, an `i_blocked()` helper, and
+a `reports` table with reason and status enums.
+
+By the end of the day the `SELECT` policy on `messages` had become the heart
+of the project. One condition checks membership, excludes hidden messages,
+respects the clear-chat cut-off, and filters blocked senders. Every privacy
+promise Nexa makes is in that single policy.
+
+**Problems:**
+
+- The Supabase SQL editor silently truncated long pastes, producing
+  `unterminated dollar-quoted string`. Fixed by splitting migrations into
+  smaller queries and using `$fn$` instead of `$$` as the quote marker.
+- Vercel marked the deployment "Blocked". The commit author email was not
+  attached to any GitHub account. Fixed by using the GitHub noreply address
+  and pushing a fresh commit.
+- The build then failed with `The PNG is not in RGBA format`, from the
+  favicon I had generated. Regenerated it properly.
+
+**Lesson:** run `npm run build` locally before every push. A build that
+passes in dev can still fail on Vercel.
+
+## Day 5 — 1 October
+
+Chat wallpapers, with a default.
+
+The design is two layers. `profiles.wallpaper` is the account-wide default.
+`conversation_members.wallpaper` is a per-chat override, where NULL means
+"inherit". Resolution is a single coalesce:
+
+    wallpaper  = member.wallpaper ?? profile.wallpaper ?? none
+    brightness = member.wallpaper_brightness ?? profile.wallpaper_brightness
+
+Storing NULL rather than copying the default value is what makes it behave
+properly: change your default later and every chat that never had its own
+wallpaper follows along, while the ones you customised stay put.
+
+Added a brightness slider constrained to 20–140 by a check constraint, so a
+dark wallpaper can be dimmed enough to read messages over.
+
+Custom uploads go to a private `wallpapers` bucket scoped to the user's own
+folder. Prepared 24 preset wallpapers (illustrated art, cityscapes, nature)
+at 1200×1800 webp with thumbnails, plus ten solid colours.
+
+A wallpaper is personal to the person who set it. The other party never sees
+it. That falls out naturally from storing it on the member row rather than
+on the conversation.
+
+## Day 6 — 2 October
+
+A day of making it feel like a real chat app rather than a message list.
+
+**Emoji picker.** One shared component, native rendering so it uses the
+system emoji font, inserting at the cursor rather than appending at the end.
+Reused later in the bio field and in reactions.
+
+**Voice notes.** `MediaRecorder` with opus, capped at five minutes.
+Amplitude peaks are sampled while recording and stored as a `smallint[]`, so
+the player can draw the waveform without downloading and decoding the audio
+first. Added a `voice` value to the `attachment_kind` enum so a recorded
+note renders as a waveform player while an uploaded MP3 stays a file card.
+
+**Problem:** the voice bubble overflowed its own background and spilled onto
+the wallpaper. The waveform was laid out at a fixed pixel width, and flex
+items default to `min-width: auto`, which means they refuse to shrink below
+their content. So instead of the waveform compressing, it forced the bubble
+open. Fixed by drawing the waveform as a scalable SVG with a viewBox and
+setting `min-width: 0` on its container.
+
+**Bio.** 160 characters, enforced by a check constraint. The counter uses
+`[...str].length` rather than `str.length`, because an emoji can be several
+JavaScript code units and a naive count tells the user they have run out of
+room when they have not. Gated behind `bio_visible` in the
+`public_profiles` view, matching how phone and last seen were already
+handled.
+
+**Delete for me, extended to received messages.** The database had always
+allowed this: `message_hides` is keyed on (message, user) and says nothing
+about who sent it. The restriction was entirely in my interface, which only
+offered the menu on your own messages. A good reminder that a limitation you
+run into is not always where you assume it is.
+
+Moved the profile photo actions out of the header dropdown and into
+Settings, and made replacing a photo delete the old file so storage does not
+fill with orphans.
+
+## Day 7 — 3 October
+
+**Reply.** Used `messages.reply_to_id`, which had been sitting in the schema
+since Day 3, unused. Handling the awkward cases mattered more than the happy
+path: a reply whose original was deleted for everyone, or hidden by the
+current user, or sent by someone they have since blocked. All three now show
+a graceful placeholder instead of an empty box.
+
+**Reactions.** A `message_reactions` table with `PRIMARY KEY (message_id,
+user_id)`, which makes "one reaction per person per message" a database rule
+rather than something the interface politely observes. Two triggers: one
+fills `conversation_id` from the message itself so a client cannot claim a
+reaction belongs somewhere it does not, and one clears reactions when a
+message is deleted for everyone, since a foreign key cascade does not fire
+on a soft delete.
+
+**Got the schema into the repo.** Twenty migrations had accumulated in the
+Supabase dashboard while only six were in version control, and the numbering
+in the two places had already drifted apart to mean different things.
+Renamed the repo files to match the saved query names exactly, copied the
+other fifteen across, and wrote a README explaining the convention.
+
+**Reflection:** most of the real thinking in this project lives in the
+schema. The row level

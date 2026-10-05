@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
+import { isMuted } from '@/app/chat/group-utils'
 
 export default function Notifications({ currentUserId }: { currentUserId: string }) {
   const [unreadTotal, setUnreadTotal] = useState(0)
@@ -34,14 +35,21 @@ export default function Notifications({ currentUserId }: { currentUserId: string
     }
     window.addEventListener('focus', onFocus)
 
+    // Muted conversations stay silent: no browser notification and no
+    // contribution to the unread count in the tab title.
+    let mutedIds = new Set<string>()
+
     const fetchTotal = async () => {
       const { data } = await supabase
         .from('conversation_overview')
-        .select('unread_count')
+        .select('conversation_id, unread_count, muted_until')
         .eq('user_id', currentUserId)
       
       if (data) {
-        const total = data.reduce((sum, row) => sum + (row.unread_count || 0), 0)
+        mutedIds = new Set(data.filter(row => isMuted(row.muted_until)).map(row => row.conversation_id))
+        const total = data
+          .filter(row => !mutedIds.has(row.conversation_id))
+          .reduce((sum, row) => sum + (row.unread_count || 0), 0)
         setUnreadTotal(total)
       }
     }
@@ -58,6 +66,7 @@ export default function Notifications({ currentUserId }: { currentUserId: string
           const msg = payload.new as any
           // System notices (group events) are not messages from anyone.
           if (msg.event) return
+          if (mutedIds.has(msg.conversation_id)) return
           if (msg.sender_id !== currentUserId) {
             setUnreadTotal(prev => prev + 1)
             

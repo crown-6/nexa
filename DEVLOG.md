@@ -251,3 +251,121 @@ other fifteen across, and wrote a README explaining the convention.
 
 **Reflection:** most of the real thinking in this project lives in the
 schema. The row level
+
+## Day 8 — 3 October
+
+A continuation of the same session as Day 7. Three things: a positioning bug
+that had been quietly making the app hard to use, the schema for groups and
+channels, and a first attempt at suggesting people.
+
+**The message action menu was anchored to the wrong element.** Hovering an
+older message showed a "..." button that belonged to a different message,
+and the menu that opened floated over neighbouring bubbles and swallowed
+clicks meant for them. Reacting to anything other than the most recent
+message was effectively impossible.
+
+The cause was two mistakes compounding. The trigger was absolutely
+positioned, but the bubble it belonged to was not a positioned ancestor, so
+every trigger in the list anchored to the same distant element and they all
+piled up in one place. The menu then rendered inline inside the scrolling
+list with no portal and no stacking context of its own.
+
+The fix was to give each message row its own positioned wrapper, move the
+menu into a portal at the document body, reduce it to a single instance
+tracked by which message id is open, and add a click-capturing backdrop. It
+also now flips to open upward or sideways when it would otherwise run off
+screen, and closes on scroll, because a menu anchored to a position that has
+scrolled away is worse than no menu at all.
+
+**Lesson:** an absolutely positioned element that appears in the wrong place
+is almost always anchored to an ancestor you did not intend. Check which
+ancestor is positioned before adjusting any offsets.
+
+### Groups and channels
+
+Before writing the migration I queried `information_schema.columns` for the
+three conversation tables rather than working from memory, and it was worth
+doing. Three columns I was about to add already existed: `conversations.title`,
+`conversations.avatar_url`, and `conversation_members.role`. So did
+`muted_until`, which means mute has been sitting in the schema unused this
+whole time and only needs an interface.
+
+The `role` column was text rather than an enum, so rather than converting the
+type I normalised the existing values and added a check constraint allowing
+only member, admin and owner. Less elegant than an enum, but it does the same
+job without a risky type change on live data.
+
+**Creating a group needed its own function.** You cannot insert members into
+a conversation you do not yet belong to, because the membership policy
+refuses it, and you cannot belong to a conversation that does not exist yet.
+`create_group()` resolves the circle by doing the whole thing inside one
+`SECURITY DEFINER` function, the same pattern `start_direct_conversation()`
+already used for one-to-one chats.
+
+**The privilege escalation I found by reasoning rather than by a bug.**
+Row level security operates on rows, not columns. The existing policy that
+lets a member update their own membership row, which exists so people can
+mute a chat, set a wallpaper and update their read position, would equally
+have let them set their own role to owner. Nothing in the application offered
+that, but the application was never the thing stopping it.
+
+The fix is a trigger, `guard_member_role()`, which refuses any role change
+from someone who is not an administrator and protects the owner role
+separately from the rest.
+
+**Lesson:** an update policy scoped to a row grants every column in that row.
+If some columns are sensitive, a policy is not enough and a trigger is
+required.
+
+**Owner succession, and a trigger that had to break its own rule.** If the
+owner leaves a group, somebody has to inherit it, otherwise the group is left
+with nobody able to administer it. A trigger on member deletion promotes the
+longest-standing admin, or the longest-standing member if there are no
+admins. But that promotion is precisely the operation `guard_member_role()`
+forbids, and the guard fires regardless of the fact that the succession
+function is `SECURITY DEFINER`.
+
+The answer was a transaction-local setting. The succession function sets
+`nexa.owner_succession` to on for the length of its transaction, the guard
+checks for it and stands down, and the flag disappears when the transaction
+ends. It cannot be set by a client and it cannot leak into another request.
+
+**System notices are written by the database, not by the app.** "Aanu added
+Michael" is a real message row with a null sender and a jsonb `event` column,
+inserted by a trigger as a side effect of the membership change. Two reasons.
+The messages insert policy requires `sender_id = auth.uid()`, so the
+application cannot write a null-sender row at all. And if it could, any
+client could forge "Aanu removed Michael". Making the database the author
+closes both.
+
+**A channel is a group with one rule changed.** Only administrators may post.
+That is enforced by a trigger on message insert that refuses anyone else,
+which is the difference between hiding a composer and actually preventing a
+post. The hidden composer is a courtesy; the trigger is the rule.
+
+### People you may know
+
+Without contact import the only graph Nexa can see is its own. The function
+ranks candidates on two signals: how many groups you already share, weighted
+heaviest, and how many of your contacts they have in common with you. It
+excludes yourself, anyone you already have a direct chat with, and anyone
+blocked in either direction, because filtering only people you blocked would
+still surface you to someone who blocked you.
+
+It runs as `SECURITY DEFINER` so it can traverse the whole membership graph,
+but it returns only user ids and counts. Names and avatars are fetched
+separately through `public_profiles`, so the field-level privacy controls
+still apply to whatever is displayed.
+
+Worth being honest about the limit: with a handful of test accounts there is
+not enough graph for the ranking to mean anything. The weights were chosen,
+not tuned, and this becomes genuinely useful at perhaps fifty users. That is
+a cold start problem rather than a flaw in the approach, but it is not
+something to claim otherwise in the report.
+
+### Documentation
+
+Caught the devlog up with days 3 to 7, and produced a full project record
+covering the architecture, the complete schema, every feature with its
+current state, and the twelve problems encountered so far with their actual
+causes.

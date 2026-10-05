@@ -170,6 +170,15 @@ export default function NewChatPage() {
         </span>
         <span className="font-semibold">New group</span>
       </Link>
+      <Link
+        href="/chat/new-channel"
+        className="flex items-center gap-4 p-4 mb-4 -mt-2 bg-white dark:bg-[#0B0F14] rounded-lg shadow-sm border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-[#0E1318] transition-colors"
+      >
+        <span className="w-10 h-10 rounded-full bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] flex items-center justify-center flex-shrink-0">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
+        </span>
+        <span className="font-semibold">New channel</span>
+      </Link>
 
       <input
         ref={searchRef}

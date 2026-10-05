@@ -21,7 +21,12 @@ function counterColour(count: number, max: number) {
   return 'text-gray-500'
 }
 
-export default function NewGroupForm({ currentUserId }: { currentUserId: string }) {
+export default function NewGroupForm({ currentUserId, kind = 'group' }: {
+  currentUserId: string
+  kind?: 'group' | 'channel'
+}) {
+  const isChannel = kind === 'channel'
+  const noun = isChannel ? 'channel' : 'group' 
   const router = useRouter()
   const [step, setStep] = useState<1 | 2>(1)
   const [members, setMembers] = useState<Person[]>([])
@@ -43,9 +48,9 @@ export default function NewGroupForm({ currentUserId }: { currentUserId: string 
     e.preventDefault()
     setBusy(true)
     setError(null)
-    const result = await createGroup(title, description, members.map(m => m.id))
+    const result = await createGroup(title, description, members.map(m => m.id), kind)
     if (!result.id) {
-      setError({ message: result.error ?? 'Could not create the group.', field: result.field ?? null })
+      setError({ message: result.error ?? `Could not create the ${noun}.`, field: result.field ?? null })
       setBusy(false)
       return
     }
@@ -73,18 +78,21 @@ export default function NewGroupForm({ currentUserId }: { currentUserId: string 
           </button>
         )}
         <div>
-          <h1 className="text-2xl font-bold font-display">New group</h1>
-          <p className="text-sm text-gray-500">{step === 1 ? 'Add members' : 'Name your group'}</p>
+          <h1 className="text-2xl font-bold font-display">{isChannel ? 'New channel' : 'New group'}</h1>
+          <p className="text-sm text-gray-500">{step === 1 ? (isChannel ? 'Add subscribers' : 'Add members') : `Name your ${noun}`}</p>
         </div>
       </div>
 
       {step === 1 ? (
         <>
+          {isChannel && (
+            <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Only admins can post in a channel. Everyone else can read and react.</p>
+          )}
           <MemberPicker currentUserId={currentUserId} selected={members} onChange={setMembers} />
           <div className="sticky bottom-0 pt-4 pb-2 mt-auto bg-[#F6F7F5] dark:bg-[#0E1318] flex justify-end">
             <button
               type="button"
-              disabled={members.length === 0}
+              disabled={!isChannel && members.length === 0}
               onClick={() => setStep(2)}
               className="rounded-md bg-[#0B8A68] px-5 py-2.5 font-medium text-white hover:bg-[#097355] disabled:opacity-60 dark:bg-[#22C79A] dark:text-[#0B0F14]"
             >
@@ -95,7 +103,7 @@ export default function NewGroupForm({ currentUserId }: { currentUserId: string 
       ) : (
         <form onSubmit={create} className="flex flex-col gap-4">
           <div className="flex flex-col items-center">
-            <label className="relative cursor-pointer group" aria-label="Choose a group icon">
+            <label className="relative cursor-pointer group" aria-label={`Choose a ${noun} icon`}>
               {iconPreview ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={iconPreview} alt="" className="w-24 h-24 rounded-full object-cover" />
@@ -116,12 +124,12 @@ export default function NewGroupForm({ currentUserId }: { currentUserId: string 
                 }}
               />
             </label>
-            <span className="text-xs text-gray-500 mt-2">Group icon (optional)</span>
+            <span className="text-xs text-gray-500 mt-2">{isChannel ? 'Channel' : 'Group'} icon (optional)</span>
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label htmlFor="group-title" className="text-sm font-medium">Group name</label>
+              <label htmlFor="group-title" className="text-sm font-medium">{isChannel ? 'Channel name' : 'Group name'}</label>
               <span className={`text-xs tabular-nums ${counterColour(titleCount, GROUP_TITLE_MAX)}`}>{titleCount}/{GROUP_TITLE_MAX}</span>
             </div>
             <input
@@ -151,7 +159,13 @@ export default function NewGroupForm({ currentUserId }: { currentUserId: string 
             {flagged === 'description' && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{error?.message}</p>}
           </div>
 
-          <p className="text-sm text-gray-500">{members.length} {members.length === 1 ? 'member' : 'members'} plus you</p>
+          {isChannel ? (
+            <p className="text-sm text-gray-500">
+              {members.length} {members.length === 1 ? 'subscriber' : 'subscribers'}. Only admins can post in a channel. Everyone else can read and react.
+            </p>
+          ) : (
+            <p className="text-sm text-gray-500">{members.length} {members.length === 1 ? 'member' : 'members'} plus you</p>
+          )}
 
           {error && error.field === null && (
             <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950/40 dark:text-red-300">{error.message}</p>
@@ -163,7 +177,7 @@ export default function NewGroupForm({ currentUserId }: { currentUserId: string 
               disabled={busy || titleCount < 1 || titleCount > GROUP_TITLE_MAX || descriptionCount > GROUP_DESCRIPTION_MAX}
               className="rounded-md bg-[#0B8A68] px-5 py-2.5 font-medium text-white hover:bg-[#097355] disabled:opacity-60 dark:bg-[#22C79A] dark:text-[#0B0F14]"
             >
-              {busy ? 'Creating...' : 'Create group'}
+              {busy ? 'Creating...' : `Create ${noun}`}
             </button>
           </div>
         </form>

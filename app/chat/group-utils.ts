@@ -40,7 +40,8 @@ export function firstName(displayName: string | null | undefined) {
 export function describeEvent(
   event: MessageEvent,
   currentUserId: string,
-  names: Record<string, string | null | undefined>
+  names: Record<string, string | null | undefined>,
+  kind: 'group' | 'channel' = 'group'
 ) {
   const who = (id: string | null | undefined) =>
     !id ? 'Someone' : id === currentUserId ? 'You' : names[id] || 'Someone'
@@ -52,6 +53,7 @@ export function describeEvent(
   switch (event.type) {
     case 'group_created': {
       const targets = (event.targets ?? []).filter(id => id !== event.actor)
+      if (kind === 'channel') return `${who(event.actor)} created this channel`
       return `${who(event.actor)} created this group${targets.length ? ` and added ${list(targets)}` : ''}`
     }
     case 'member_added':
@@ -82,3 +84,23 @@ export function memberSummary(names: string[], max = 3) {
   const rest = names.length - max
   return `${names.slice(0, max).join(', ')} and ${rest} ${rest === 1 ? 'other' : 'others'}`
 }
+
+// A channel shows only these notices. Joins and departures are still
+// written, but a channel with hundreds of subscribers would be mostly them.
+const CHANNEL_EVENTS = new Set(['group_created', 'title_changed', 'icon_changed'])
+
+export function isEventShown(event: MessageEvent, kind: 'direct' | 'group' | 'channel') {
+  return kind !== 'channel' || CHANNEL_EVENTS.has(event.type)
+}
+
+// muted_until in the future means muted; null or past means not.
+export function isMuted(mutedUntil: string | null | undefined) {
+  return !!mutedUntil && new Date(mutedUntil).getTime() > Date.now()
+}
+
+// "Always" is stored as a far-future time rather than Postgres infinity,
+// which JavaScript dates cannot represent.
+export const MUTE_ALWAYS = '2999-12-31T23:59:59Z'
+
+// The database's refusal for a non-admin posting in a channel.
+export const CHANNEL_POST_REFUSED = 'Only admins can post in a channel'

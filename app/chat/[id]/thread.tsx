@@ -15,7 +15,7 @@ import { MESSAGE_SELECT } from './message-query'
 import { ReactionPill, QuickReactionBar, ReactorsSheet, type Reaction } from './reactions'
 import MessageMenu, { type MessageMenuItem } from './message-menu'
 import Avatar from '@/app/components/Avatar'
-import { describeEvent, nameColour, type MessageEvent } from '@/app/chat/group-utils'
+import { describeEvent, nameColour, isEventShown, type MessageEvent } from '@/app/chat/group-utils'
 
 interface Attachment {
   id: string
@@ -402,6 +402,8 @@ export default function Thread({
   currentUserId,
   initialReceipts,
   isGroup,
+  conversationType,
+  initialRole,
   blockedUserId,
   wallpaper,
   wallpaperBrightness,
@@ -415,6 +417,9 @@ export default function Thread({
   // Each other member's last read and delivered times.
   initialReceipts: Record<string, { read: string | null, delivered: string | null }>
   isGroup: boolean
+  conversationType: 'direct' | 'group' | 'channel'
+  // Your role in a group or channel; null in a direct chat.
+  initialRole: 'member' | 'admin' | 'owner' | null
   blockedUserId: string | null
   wallpaper: string | null
   wallpaperBrightness: number | null
@@ -453,6 +458,13 @@ export default function Thread({
   const composerRef = useRef<HTMLInputElement>(null)
   
   const [receipts, setReceipts] = useState(initialReceipts)
+  const isChannel = conversationType === 'channel'
+  // Kept live from your own member row, so being made an admin brings the
+  // composer back without a reload.
+  const [role, setRole] = useState(initialRole)
+  // In a channel only admins post. The database enforces it; this just
+  // avoids offering what would be refused.
+  const canPost = !isChannel || role === 'admin' || role === 'owner'
   // Ticks follow the member who is furthest behind, so a message only reads
   // as read once every other member has read it. The page's current member
   // list decides who counts, so people who left stop holding ticks back.
@@ -544,6 +556,7 @@ export default function Thread({
       // on its way, or a voice note whose upload failed and is being removed.
       // System notices have neither but carry an event.
       if (!msg.event && !msg.deleted_at && !msg.body && !(msg.message_attachments && msg.message_attachments.length > 0)) return
+      if (msg.event && !isEventShown(msg.event, conversationType)) return
       const label = getDateLabel(new Date(msg.created_at), now)
       if (label !== lastLabel) {
         items.push({ type: 'separator', label, id: `sep-${msg.id}` })
@@ -564,7 +577,7 @@ export default function Thread({
     }
 
     return items
-  }, [messages, pendingUploads, now, currentUserId])
+  }, [messages, pendingUploads, now, currentUserId, conversationType])
 
   useEffect(() => {
     return () => {
@@ -740,6 +753,9 @@ export default function Thread({
           filter: `conversation_id=eq.${conversationId}`
         },
         (payload) => {
+          if (payload.new.user_id === currentUserId && payload.new.role) {
+            setRole(payload.new.role)
+          }
           if (payload.new.user_id !== currentUserId) {
             setReceipts(prev => ({
               ...prev,
@@ -887,17 +903,20 @@ export default function Thread({
   // and their avatar beside it, on the first message of each run only.
   // Direct chats and your own messages are left as they are.
   const withSender = (item: Message | { type: 'separator' }, node: React.ReactNode) => {
-    if (!isGroup || 'type' in item) return node
+    if ((!isGroup && !isChannel) || 'type' in item) return node
     const msg = item as Message & { startsRun?: boolean }
-    if (msg.event || msg.sender_id === currentUserId || msg.deleted_at) return node
+    if (msg.event || msg.deleted_at) return node
+    if (isGroup && msg.sender_id === currentUserId) return node
+    // A channel post always names the admin who posted it.
+    const showSender = isChannel || msg.startsRun
     const sender = senderProfiles[msg.sender_id]
     return (
       <div className="flex items-start gap-2">
         <div className="w-8 flex-shrink-0">
-          {msg.startsRun && <Avatar url={sender?.avatar_url} name={sender?.display_name} className="w-8 h-8 text-xs" />}
+          {showSender && <Avatar url={sender?.avatar_url} name={sender?.display_name} className="w-8 h-8 text-xs" />}
         </div>
         <div className="flex-1 min-w-0">
-          {msg.startsRun && (
+          {showSender && (
             <p className={`text-xs font-semibold mb-0.5 ml-1 truncate ${nameColour(msg.sender_id)}`}>
               {sender?.display_name || 'Someone'}
             </p>
@@ -928,7 +947,7 @@ export default function Thread({
             highlightId === id ? 'bg-[#0B8A68]/20 dark:bg-[#22C79A]/20' : ''
           }`}
         >
-          <SwipeToReply enabled={!!msg && !msg.deleted_at && !msg.event} onReply={() => msg && startReply(msg)}>
+          <SwipeToReply enabled={!!msg && !msg.deleted_at && !msg.event && canPost} onReply={() => msg && startReply(msg)}>
             {node}
           </SwipeToReply>
         </div>
@@ -948,7 +967,11 @@ export default function Thread({
       Notification.requestPermission()
     }
     
-    await sendMessage(conversationId, text, replyToId)
+    const result = await sendMessage(conversationId, text, replyToId)
+    if (result?.error) {
+      setVoiceError(result.error)
+      setBody(current => current || text)
+    }
   }
 
   const uploadAttachment = async (prepared: PreparedAttachment, kind: AttachmentKind) => {
@@ -1099,7 +1122,7 @@ export default function Thread({
         </span>
       </div>
       <div 
-        className="relative flex-1 overflow-y-auto p-4 space-y-4"
+        className={`relative flex-1 overflow-y-auto p-4 ${isChannel ? 'space-y-6' : 'space-y-4'}`}
         ref={listRef}
         onScroll={handleScroll}
         onTouchStart={handleUserInteraction}
@@ -1121,19 +1144,22 @@ export default function Thread({
             return (
               <div key={msg.id} data-date={(msg as any).dateLabel} className="flex justify-center px-4">
                 <p className="text-center text-xs text-gray-500 dark:text-gray-400 max-w-md">
-                  {describeEvent(msg.event, currentUserId, eventNames)}
+                  {describeEvent(msg.event, currentUserId, eventNames, isChannel ? 'channel' : 'group')}
                 </p>
               </div>
             )
           }
           const isOwn = msg.sender_id === currentUserId
+          // A channel reads as a feed: every post left aligned, nobody's in jade.
+          const outgoing = isOwn && !isChannel
           const msgTimeMs = new Date(msg.created_at).getTime()
           const isDeleted = !!msg.deleted_at
           const isEditing = editingMessageId === msg.id
           
           let ticks = null
           let overlayTicks = null
-          if (isOwn) {
+          // No delivery or read ticks in a channel.
+          if (isOwn && !isChannel) {
             const readTime = otherReadAt ? new Date(otherReadAt).getTime() : 0
             const deliveredTime = otherDeliveredAt ? new Date(otherDeliveredAt).getTime() : 0
 
@@ -1154,7 +1180,7 @@ export default function Thread({
             <QuoteBlock
               quote={quote}
               senderLabel={quoteSenderLabel(quote)}
-              variant={isOwn ? 'own' : 'other'}
+              variant={outgoing ? 'own' : 'other'}
               supabase={supabase}
               onClick={() => jumpToMessage(quote, msg.reply_to_id!)}
             />
@@ -1162,7 +1188,7 @@ export default function Thread({
 
           const messageReactions = isDeleted ? [] : reactions[msg.id] ?? []
           const myReaction = messageReactions.find(r => r.user_id === currentUserId)?.emoji ?? null
-          const side = isOwn ? 'right' : 'left'
+          const side = outgoing ? 'right' : 'left'
           const reactionPill = (
             <ReactionPill reactions={messageReactions} currentUserId={currentUserId} side={side} onClick={() => setReactorsFor(msg.id)} />
           )
@@ -1246,7 +1272,7 @@ export default function Thread({
             voiceMeta = (
               <>
                 <span className="opacity-80">{timeLabel}</span>
-                {isOwn && (readTime >= msgTimeMs
+                {outgoing && (readTime >= msgTimeMs
                   ? <DoubleCheck className="text-[#4FC3F7]" />
                   : deliveredTime >= msgTimeMs
                     ? <DoubleCheck className="opacity-80" />
@@ -1257,8 +1283,8 @@ export default function Thread({
 
           if (isDeleted) {
             return (
-              <div key={msg.id} data-date={(msg as any).dateLabel} className="flex flex-col group items-end">
-                <div className="flex items-end flex-row-reverse space-x-reverse space-x-2 max-w-full">
+              <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex flex-col group ${outgoing ? 'items-end' : 'items-start'}`}>
+                <div className={`flex items-end space-x-2 max-w-full ${outgoing ? 'flex-row-reverse space-x-reverse' : ''}`}>
                   <div {...longPress} className="max-w-[85%] sm:max-w-[75%] px-4 py-2 rounded-2xl border border-gray-200 dark:border-gray-800 bg-transparent">
                     <p className="italic text-[15px] text-gray-500 dark:text-gray-400">You deleted this message</p>
                   </div>
@@ -1279,14 +1305,14 @@ export default function Thread({
               </span>
             )
             return (
-              <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex items-center group space-x-2 ${isOwn ? 'flex-row-reverse space-x-reverse' : ''}`}>
-                <div className="relative pb-3" style={{ width: '100%', maxWidth: 'min(280px, 70%)' }}>
+              <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex items-center group space-x-2 ${outgoing ? 'flex-row-reverse space-x-reverse' : ''}`}>
+                <div className="relative pb-3" style={{ width: '100%', maxWidth: isChannel ? 'min(480px, 100%)' : 'min(280px, 70%)' }}>
                 <div
                   {...longPress}
                   onPointerUp={onBubblePointerUp}
                   className={`overflow-hidden rounded-2xl ${
                     msg.body || quoteBlock
-                      ? isOwn
+                      ? outgoing
                         ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
                         : 'bg-white dark:bg-[#0B0F14] text-[#0B0F14] dark:text-[#F6F7F5]'
                       : ''
@@ -1307,16 +1333,16 @@ export default function Thread({
           }
 
           return (
-            <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex flex-col group ${isOwn ? 'items-end' : 'items-start'}`}>
+            <div key={msg.id} data-date={(msg as any).dateLabel} className={`flex flex-col group ${outgoing ? 'items-end' : 'items-start'}`}>
               {/* A voice row spans the full width so the bubble's percentage max-width has a definite base. */}
-              <div className={`flex items-end ${isOwn ? 'flex-row-reverse space-x-reverse space-x-2' : 'space-x-2'} max-w-full ${isVoice ? 'w-full' : ''}`}>
+              <div className={`flex items-end ${outgoing ? 'flex-row-reverse space-x-reverse space-x-2' : 'space-x-2'} max-w-full ${isVoice || isChannel ? 'w-full' : ''}`}>
                 {/* The wrapper takes the bubble's width limits and reserves room
                     below it, so a reaction pill never widens the bubble or
                     moves the timestamp. */}
-                <div className={`relative pb-3 max-w-[85%] sm:max-w-[75%] ${isVoice ? 'w-72 min-w-0' : ''}`}>
+                <div className={`relative pb-3 ${isChannel ? 'w-full max-w-2xl min-w-0' : 'max-w-[85%] sm:max-w-[75%]'} ${isVoice && !isChannel ? 'w-72 min-w-0' : ''}`}>
                 <div
                   className={`px-4 py-2 rounded-2xl ${isVoice ? 'overflow-hidden' : ''} ${
-                    isOwn
+                    outgoing
                       ? 'bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14]'
                       : 'bg-white dark:bg-[#0B0F14] border border-gray-200 dark:border-gray-800 text-[#0B0F14] dark:text-[#F6F7F5]'
                   }`}
@@ -1354,7 +1380,7 @@ export default function Thread({
                     <>
                       {quoteBlock && <div className="-mx-2 mb-1.5">{quoteBlock}</div>}
                       {voiceAttachments.map(att => (
-                        <VoiceAttachment key={att.id} attachment={att} supabase={supabase} isOwn={isOwn} sender={senderProfiles[msg.sender_id]} meta={voiceMeta} />
+                        <VoiceAttachment key={att.id} attachment={att} supabase={supabase} isOwn={outgoing} sender={senderProfiles[msg.sender_id]} meta={voiceMeta} />
                       ))}
                       {fileAttachments.length > 0 && (
                         <div className={`flex flex-col space-y-2 ${msg.body ? 'mb-2' : ''}`}>
@@ -1441,6 +1467,10 @@ export default function Thread({
               {isUnblocking ? 'Unblocking...' : 'Unblock'}
             </button>
           </div>
+        ) : !canPost ? (
+          <p className="text-center text-sm text-gray-500 dark:text-gray-400 max-w-4xl mx-auto py-1">
+            Only admins can post in this channel
+          </p>
         ) : recorder.status !== 'idle' ? (
           <RecordingBar recorder={recorder} />
         ) : (
@@ -1569,10 +1599,11 @@ export default function Thread({
         const isOwn = msg.sender_id === currentUserId
         const isDeleted = !!msg.deleted_at
         const hasAttachments = !!msg.message_attachments?.length
-        const canEdit = isOwn && !isDeleted && !hasAttachments && now.getTime() - new Date(msg.created_at).getTime() < EDIT_TIME_LIMIT_MS
+        const canEdit = canPost && isOwn && !isDeleted && !hasAttachments && now.getTime() - new Date(msg.created_at).getTime() < EDIT_TIME_LIMIT_MS
         const items: MessageMenuItem[] = []
         if (!isDeleted) {
-          items.push({ label: 'Reply', onSelect: () => startReply(msg) })
+          // A reply is itself a post, which a channel refuses from members.
+          if (canPost) items.push({ label: 'Reply', onSelect: () => startReply(msg) })
           items.push({
             label: 'React',
             onSelect: () => setReactPickerFor(msg.id),
@@ -1582,7 +1613,7 @@ export default function Thread({
         if (canEdit) items.push({ label: 'Edit', onSelect: () => { setEditingMessageId(msg.id); setEditingText(msg.body) } })
         if (!isOwn) items.push({ label: 'Report', destructive: true, onSelect: () => setReportTarget({ messageId: msg.id, senderId: msg.sender_id }) })
         items.push({ label: 'Delete', destructive: true, onSelect: () => setDeleteTarget(msg) })
-        return <MessageMenu anchor={menuFor.anchor} align={isOwn ? 'end' : 'start'} items={items} onClose={closeMenu} />
+        return <MessageMenu anchor={menuFor.anchor} align={isOwn && !isChannel ? 'end' : 'start'} items={items} onClose={closeMenu} />
       })()}
 
       {reactorsFor && (reactions[reactorsFor]?.length ?? 0) > 0 && (
@@ -1601,7 +1632,7 @@ export default function Thread({
 
       {deleteTarget && (
         <DeleteMessageDialog
-          canDeleteForEveryone={deleteTarget.sender_id === currentUserId && !deleteTarget.deleted_at}
+          canDeleteForEveryone={canPost && deleteTarget.sender_id === currentUserId && !deleteTarget.deleted_at}
           receivedFrom={deleteTarget.sender_id === currentUserId ? null : (senderProfiles[deleteTarget.sender_id]?.display_name || 'They')}
           onDeleteForEveryone={() => handleDeleteForEveryone(deleteTarget)}
           onDeleteForMe={() => handleDeleteForMe(deleteTarget)}

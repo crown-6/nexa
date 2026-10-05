@@ -34,7 +34,7 @@ function counterColour(count: number, max: number) {
 }
 
 export default function GroupInfo({
-  conversationId, currentUserId, myRole, title, description, avatarUrl, createdAt, members,
+  conversationId, currentUserId, myRole, title, description, avatarUrl, createdAt, members, memberCount, kind,
 }: {
   conversationId: string
   currentUserId: string
@@ -43,8 +43,15 @@ export default function GroupInfo({
   description: string
   avatarUrl: string | null
   createdAt: string
+  // Everyone in a group; in a channel, only admins see subscribers, so a
+  // member receives just the admins here and the total in memberCount.
   members: GroupMember[]
+  memberCount: number
+  kind: 'group' | 'channel'
 }) {
+  const isChannel = kind === 'channel'
+  const noun = isChannel ? 'channel' : 'group'
+  const people = (n: number) => `${n} ${isChannel ? (n === 1 ? 'subscriber' : 'subscribers') : (n === 1 ? 'member' : 'members')}`
   const router = useRouter()
   // The interface only offers what your role allows; the database enforces it.
   const isAdmin = myRole === 'admin' || myRole === 'owner'
@@ -98,7 +105,7 @@ export default function GroupInfo({
         <Link href={`/chat/${conversationId}`} aria-label="Back to the chat" className="mr-3 text-gray-500 hover:text-gray-900 dark:hover:text-gray-100">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </Link>
-        <h1 className="text-2xl font-bold font-display">Group info</h1>
+        <h1 className="text-2xl font-bold font-display">{isChannel ? 'Channel info' : 'Group info'}</h1>
       </div>
 
       <div className="flex flex-col items-center text-center mb-6">
@@ -111,7 +118,7 @@ export default function GroupInfo({
           )}
           {isAdmin && (
             <label className="absolute -bottom-0.5 -right-0.5 w-8 h-8 rounded-full flex items-center justify-center bg-[#0B8A68] dark:bg-[#22C79A] text-white dark:text-[#0B0F14] border-2 border-[#F6F7F5] dark:border-[#0E1318] cursor-pointer hover:brightness-110 focus-within:ring-2 focus-within:ring-[#0B8A68]">
-              <span className="sr-only">Change group icon</span>
+              <span className="sr-only">Change {noun} icon</span>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
               <input
                 type="file"
@@ -132,7 +139,7 @@ export default function GroupInfo({
           <form onSubmit={saveDetails} className="w-full flex flex-col gap-3 text-left">
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label htmlFor="group-title" className="text-sm font-medium">Group name</label>
+                <label htmlFor="group-title" className="text-sm font-medium">{isChannel ? 'Channel name' : 'Group name'}</label>
                 <span className={`text-xs tabular-nums ${counterColour(titleCount, GROUP_TITLE_MAX)}`}>{titleCount}/{GROUP_TITLE_MAX}</span>
               </div>
               <input
@@ -180,11 +187,14 @@ export default function GroupInfo({
         ) : (
           <>
             <h2 className="font-display text-xl font-semibold break-words [overflow-wrap:anywhere]">{title}</h2>
-            {description && <p className="mt-2 text-sm whitespace-pre-wrap [overflow-wrap:anywhere] max-w-md">{description}</p>}
+            {/* A channel's description is what tells people what it is. */}
+            {description && (
+              <p className={`mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] max-w-md ${isChannel ? 'text-base' : 'text-sm'}`}>{description}</p>
+            )}
             <p className="mt-2 text-xs text-gray-500">
               Created {new Date(createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}
               {' · '}
-              {members.length} {members.length === 1 ? 'member' : 'members'}
+              {people(memberCount)}
             </p>
             {isAdmin && (
               <button onClick={() => setEditing(true)} className="mt-3 text-sm font-medium text-[#0B8A68] dark:text-[#22C79A] hover:underline">
@@ -199,10 +209,12 @@ export default function GroupInfo({
 
       <section className="mb-6">
         <div className="flex items-center justify-between mb-2">
-          <h3 className="text-sm font-semibold uppercase tracking-wide text-gray-500">{members.length} members</h3>
+          <h3 className="text-sm font-semibold uppercase tracking-wide text-gray-500">
+            {isChannel && !isAdmin ? 'Admins' : people(memberCount)}
+          </h3>
           {isAdmin && (
             <button onClick={() => { setToAdd([]); setAdding(true) }} className="text-sm font-medium text-[#0B8A68] dark:text-[#22C79A] hover:underline">
-              Add members
+              {isChannel ? 'Add subscribers' : 'Add members'}
             </button>
           )}
         </div>
@@ -244,7 +256,7 @@ export default function GroupInfo({
         onClick={() => setConfirmLeave(true)}
         className="self-start mb-8 text-sm font-medium text-red-600 dark:text-red-400 hover:underline"
       >
-        Leave group
+        {isChannel ? 'Unfollow' : 'Leave group'}
       </button>
 
       {/* Actions on one member, admins only. */}
@@ -269,7 +281,7 @@ export default function GroupInfo({
               onClick={() => { setConfirmRemove(actionsFor); setActionsFor(null) }}
               className="w-full text-left px-4 py-3 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/10"
             >
-              Remove from group
+              Remove from {noun}
             </button>
           </div>
         </div>
@@ -277,7 +289,7 @@ export default function GroupInfo({
 
       {confirmRemove && (
         <ConfirmDialog
-          title={`Remove ${confirmRemove.display_name || 'this person'} from the group?`}
+          title={`Remove ${confirmRemove.display_name || 'this person'} from the ${noun}?`}
           confirmLabel="Remove"
           destructive
           onConfirm={async () => {
@@ -291,11 +303,11 @@ export default function GroupInfo({
 
       {confirmLeave && (
         <ConfirmDialog
-          title="Leave this group?"
+          title={isChannel ? 'Unfollow this channel?' : 'Leave this group?'}
           message={myRole === 'owner' && othersRemain
             ? 'You are the owner. Leaving will pass ownership to another member.'
-            : 'You will stop receiving messages from this group.'}
-          confirmLabel="Leave"
+            : isChannel ? 'You will stop seeing new posts from this channel.' : 'You will stop receiving messages from this group.'}
+          confirmLabel={isChannel ? 'Unfollow' : 'Leave'}
           destructive
           onConfirm={async () => {
             const result = await leaveGroup(conversationId)
@@ -309,8 +321,8 @@ export default function GroupInfo({
       {adding && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
           <div className="absolute inset-0 bg-black/40 dark:bg-black/60" onClick={() => setAdding(false)} />
-          <div role="dialog" aria-modal="true" aria-label="Add members" className="relative w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-[#141A20] border border-gray-200 dark:border-gray-800 shadow-xl p-4">
-            <h2 className="font-display text-lg font-semibold mb-3">Add members</h2>
+          <div role="dialog" aria-modal="true" aria-label={isChannel ? 'Add subscribers' : 'Add members'} className="relative w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-[#141A20] border border-gray-200 dark:border-gray-800 shadow-xl p-4">
+            <h2 className="font-display text-lg font-semibold mb-3">{isChannel ? 'Add subscribers' : 'Add members'}</h2>
             <div className="flex-1 min-h-0 overflow-y-auto">
               <MemberPicker
                 currentUserId={currentUserId}
@@ -352,7 +364,7 @@ export default function GroupInfo({
               await uploadGroupIcon(conversationId, prepared.blob)
               router.refresh()
             } catch (err) {
-              setError(err instanceof Error ? err.message : 'Could not change the group icon.')
+              setError(err instanceof Error ? err.message : `Could not change the ${noun} icon.`)
             } finally {
               setIconBusy(false)
             }

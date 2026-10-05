@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { parseWallpaper, clampBrightness } from './wallpaper-utils'
 import { BIO_MAX_CHARS, bioLength } from './settings/profile/bio'
-import { GROUP_TITLE_MAX, GROUP_DESCRIPTION_MAX } from './group-utils'
+import { GROUP_TITLE_MAX, GROUP_DESCRIPTION_MAX, CHANNEL_POST_REFUSED } from './group-utils'
 
 export async function startConversation(otherUserId: string) {
   const supabase = await createClient()
@@ -20,7 +20,7 @@ export async function startConversation(otherUserId: string) {
   redirect(`/chat/${data}`)
 }
 
-export async function sendMessage(conversationId: string, body: string, replyToId?: string | null) {
+export async function sendMessage(conversationId: string, body: string, replyToId?: string | null): Promise<{ error?: string } | void> {
   const trimmed = body.trim()
   if (!trimmed) return
   const replyTo = replyToId && /^[0-9a-f-]{36}$/i.test(replyToId) ? replyToId : null
@@ -40,6 +40,9 @@ export async function sendMessage(conversationId: string, body: string, replyToI
     })
 
   if (error) {
+    // A channel refusing a non-admin's post is a real outcome, returned so the
+    // composer can say so; thrown messages are hidden in production.
+    if (error.message.includes(CHANNEL_POST_REFUSED)) return { error: CHANNEL_POST_REFUSED }
     throw new Error(error.message)
   }
 }
@@ -594,7 +597,8 @@ function checkGroupDetails(title: string, description: string): GroupDetailsResu
 export async function createGroup(
   title: string,
   description: string,
-  memberIds: string[]
+  memberIds: string[],
+  kind: 'group' | 'channel' = 'group'
 ): Promise<GroupDetailsResult & { id?: string }> {
   const name = title.trim()
   const about = description.trim()
@@ -606,13 +610,13 @@ export async function createGroup(
   if (!user) return { error: 'You are signed out. Sign in and try again.', field: null }
 
   const { data: id, error } = await supabase.rpc('create_group', {
-    p_type: 'group',
+    p_type: kind === 'channel' ? 'channel' : 'group',
     p_title: name,
     p_members: memberIds,
   })
   if (error || !id) {
     console.error('createGroup failed:', error)
-    return { error: 'Could not create the group. Please try again.', field: null }
+    return { error: `Could not create the ${kind}. Please try again.`, field: null }
   }
 
   if (about) {
@@ -737,6 +741,24 @@ export async function leaveGroup(conversationId: string): Promise<{ error?: stri
   if (error) {
     console.error('leaveGroup failed:', error)
     return { error: 'Could not leave the group. Please try again.' }
+  }
+  return {}
+}
+
+// Mutes or unmutes a conversation for you alone, on your own member row.
+export async function setMute(conversationId: string, until: string | null): Promise<{ error?: string }> {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'You are signed out. Sign in and try again.' }
+
+  const { error } = await supabase
+    .from('conversation_members')
+    .update({ muted_until: until })
+    .eq('conversation_id', conversationId)
+    .eq('user_id', user.id)
+  if (error) {
+    console.error('setMute failed:', error)
+    return { error: 'Could not change notifications for this chat. Please try again.' }
   }
   return {}
 }
